@@ -1,0 +1,22 @@
+# Build output: a pattern, not a list, so a new build-* scratch tree can never
+# be committed by accident (c64-polyval issue #99 is the cautionary tale).
+/build*/
+
+# Agent / developer scratch. Throwaway scripts and captured output live here.
+/scratch/
+
+__pycache__/
+*.pyc
+.serena/
+.ca65-ls/
+
+# Per-developer Claude Code settings. Everything under .claude/ is local
+# except a reviewer definition, should one be added later.
+.claude/*
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/adversarial-reviewer.md
+
+# Machine-local notes (see the global instructions: device serials, local
+# paths, handoff notes).
+CLAUDE.local.md
