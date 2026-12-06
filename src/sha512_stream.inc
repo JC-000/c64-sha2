@@ -13,6 +13,11 @@
 ;   compress            one block from blk into H
 ;
 ; Timing: every branch here depends on a length or a loop index only.
+;
+; Decimal mode: update and final (the entries that reach ADC) begin with CLD,
+; so a caller that left D set still gets binary arithmetic (1 B, 2 cy each;
+; tools/test_sha512.py group `decimal`). init does no arithmetic. D is left
+; clear on return.
 ; =============================================================================
 
 ; -----------------------------------------------------------------------------
@@ -44,6 +49,7 @@ init_common:
 ; -----------------------------------------------------------------------------
 sha384_update:
 sha512_update:
+        cld                     ; binary ADC whatever the caller left in D
         ; total_bits += 8 * sha2_len, as eight additions of the 16-bit length.
         ;
         ; All sixteen bytes go through ONE loop, with the addend held in
@@ -129,6 +135,7 @@ emit_digest:
 ; FIPS 180-4 §5.1.2: $80, zeros, then the 128-bit BE bit length in the last
 ; 16 bytes of the final block; an extra block when the $80 lands at 112+.
 pad_and_compress:
+        cld                     ; both finals enter here: binary ADC in compress
         ldx blen
         lda #$80
 @fill:  sta blk, x              ; $80 at blk[blen], zeros up to blk[127]

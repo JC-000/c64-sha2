@@ -25,6 +25,8 @@ Groups (each run for SHA-384 and SHA-512):
   chain      random lengths split at random points into several update calls,
              including zero-length updates, compared with the one-shot oracle
   empty-upd  init, update(len=0), final
+  decimal    300 B in three updates with EVERY call made with D=1 (the
+             library must clear D itself; see API.md)
 Every update call also checks the documented post-condition (sha2_len = 0,
 sha2_src advanced by the length).
 """
@@ -148,6 +150,18 @@ class Suite:
     def empty_update(self, alg):
         self.run_case("init/update(0)/final", alg, b"", chunks=[b""])
 
+    def decimal(self, alg):
+        """Every call made with the D flag SET (API.md: the library clears D
+        itself). 300 B in three updates: the counter add carries between
+        bytes and the message spans three blocks."""
+        msg = self.rand(300)
+        self.drv.decimal = True
+        try:
+            self.run_case("D=1 caller (300 B, 3 updates)", alg, msg,
+                          chunks=[msg[:100], msg[100:250], msg[250:]])
+        finally:
+            self.drv.decimal = False
+
     def rand(self, n):
         return bytes(self.rng.getrandbits(8) for _ in range(n))
 
@@ -157,6 +171,7 @@ def main():
     ap.add_argument("--profile", choices=sv.PROFILES, required=True)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--verbose", action="store_true")
+    sv.add_build_dir_arg(ap)
     args = ap.parse_args()
 
     seed = args.seed if args.seed is not None else secrets.randbits(64)
@@ -166,12 +181,12 @@ def main():
     rng = random.Random(seed)
     check_fips_oracle()
 
-    prg, labels_path = sv.build_if_needed(args.profile)
-    labels = sv.load_labels(labels_path)
+    prg, labels_path = sv.build_if_needed(args.profile, args.build_dir)
+    labels = sv.load_labels(labels_path, args.profile)
 
     groups = [("kat", Suite.kat), ("boundary", Suite.boundary),
               ("multi", Suite.multi), ("chain", Suite.chain),
-              ("empty-update", Suite.empty_update)]
+              ("empty-update", Suite.empty_update), ("decimal", Suite.decimal)]
 
     with sv.start_manager(prg) as mgr:
         inst = mgr.acquire()

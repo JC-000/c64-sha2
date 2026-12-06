@@ -25,11 +25,24 @@
 ; are exported.
 ;
 ; Per-archive (§6.4): built once per archive variant with the same switches
-; as its sha512 member, so each archive enumerates only what it ships.
-;   fast profile    : sha384_k (RODATA, 640 B) + sha384_rotr_lut (3072 B)
-;   compact profile : sha384_k only (no rotate LUTs)
-; The two 64-byte IV tables are under the 256-byte floor and are exempt.
+; as its algorithm members, so each archive enumerates only what it ships.
+;   SHA-512 fast    : sha384_k (RODATA, 640 B) + sha384_rotr_lut (3072 B)
+;   SHA-512 compact : sha384_k only (no rotate LUTs)
+;   SHA-256         : sha256_k (RODATA, 256 B: K[0..63], indexed by round)
+; The IV tables (64 B, 32 B) are under the 256-byte floor and are exempt.
+; c64-https carries the same SHA-256 K table but enumerates no precalc rows
+; (checked at its edaab56), so there was no existing name to match.
 ; =============================================================================
+
+.if .not (.defined(SHA2_WITH_SHA512) .or .defined(SHA2_WITH_SHA256))
+  .error "precalc_manifest.s: no algorithm selected (build through the Makefile)"
+.endif
+; The profile is a make-target property (see src/zp_config.s).
+.ifdef SHA2_COMPACT
+  .ifndef SHA2_COMPACT_TARGET
+    .error "SHA2_COMPACT is not a consumer define: build the compact profile with `make lib-sha512-compact`"
+  .endif
+.endif
 
 .ifndef LIB_NO_BARE_EXPORTS
   LIB_NO_BARE_EXPORTS = 1
@@ -42,4 +55,8 @@
   .ifndef SHA2_COMPACT
     LIB_PRECALC_TABLE "sha384_rotr_lut", 3072, PRECALC_REGION_RODATA, PRECALC_SHARED_NO, "SHA2"
   .endif
+.endif
+
+.ifdef SHA2_WITH_SHA256
+  LIB_PRECALC_TABLE "sha256_k", 256, PRECALC_REGION_RODATA, PRECALC_SHARED_NO, "SHA2"
 .endif

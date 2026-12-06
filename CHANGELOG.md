@@ -12,9 +12,9 @@ whenever an entry point's behaviour or the exported surface changes.
   `sha384_final` / `sha512_final`, shared 64-byte `sha384_digest` =
   `sha512_digest`, input in ZP `sha2_src` / `sha2_len`.
 - Two profiles with the same ABI. **fast** (default) is ported from
-  c64-nist-curves `sha384.s` and runs at 484,441 cycles per block, 8,886 B
-  resident. **compact** (`-D SHA2_COMPACT`) has no LUTs and rolled rounds,
-  and runs at 1,441,097 cycles per block, 1,567 B resident. Measured figures
+  c64-nist-curves `sha384.s` and runs at 484,448 cycles per block, 8,888 B
+  resident. **compact** (`make lib-sha512-compact`) has no LUTs and rolled rounds,
+  and runs at 1,441,178 cycles per block, 1,569 B resident. Measured figures
   are in README.md.
 - Changes from the nist-curves port: the bit counter is advanced once per
   update call instead of once per byte, and `bit_rotr1` is branch-free. The
@@ -31,3 +31,70 @@ whenever an entry point's behaviour or the exported surface changes.
 - Tests (`tools/test_sha512.py`, both profiles, hashlib oracle), cycle bench
   (`tools/bench_sha512.py`, CIA-timed, oracle- and data-independence-gated),
   and `make check-footprint` (`tools/measure_footprint.py`).
+
+### Added (phase 1b)
+- SHA-256 (FIPS 180-4 §6.2), streaming: `sha256_init`, `sha256_update` (ZP
+  `sha2_src` / `sha2_len`, any length), `sha256_final` (32-byte BE
+  `sha256_digest`).
+- `sha256_compress`, the block-level entry for HMAC. It absorbs the 64 bytes
+  in `sha256_block` as if they had been passed to update, counting them in
+  the length. If a partial block is buffered it refuses with C=1. Contract in
+  API.md §2.
+- Written to replace c64-https's `sha256.s` (edaab56), and co-measured
+  against it by `tools/bench_https_sha256.py`:
+  - resident 1,212 B vs 1,609 B;
+  - BSS 183 B vs 430 B, plus that API's 257 B input buffer;
+  - ZP 4 B vs 9 B;
+  - 325,824 vs ~323,342 cycles per block (+0.8%);
+  - data-independent timing, where the original has a 266-cycle
+    data-dependent spread.
+- The IV and K are derived by `tools/gen_sha256_consts.py` (exact integer
+  roots) into `src/sha256_consts.inc`, which `make check-consts` verifies.
+  They were also cross-checked against c64-https's table (72 words, no
+  mismatch).
+- New `sha2-sha256.a` (`make lib-sha256`, 4 B ZP, RESIDENT 1,280), and
+  `sha2.a` gains SHA-256 (RESIDENT 10,240, still 8 B ZP).
+  - The §8.4 row `sha256_k` (256 B) is enumerated.
+  - The segments are `LIB_SHA2_SHA256_{CODE,RODATA,BSS}`.
+- `tools/test_sha256.py` (41 cases, including `compress` against a host
+  compression oracle and HMAC against `hmac.new`) and
+  `tools/bench_sha256.py`.
+
+### Changed (phase 1b)
+- `sha2_kptr` is claimed only by archives that contain SHA-512, and
+  `sha2_wptr` only by the fast SHA-512 ones.
+- In `cfg/sha2-example.cfg` (and the test cfg), every `LIB_SHA2_*` segment
+  is `optional = yes`, so one cfg links any archive.
+- `make check-footprint` checks the following per algorithm:
+  - an exact exported surface for each algorithm member;
+  - that each precalc row is present exactly when its algorithm is;
+  - the ZP claim of each archive.
+
+### Fixed (phase 1a review)
+Red/green records: `docs/redgreen-1a-review-fixes.md`.
+- **ZP defaults moved from `$50-$57` to `$80-$87`.** `$50-$57` sat inside
+  the `$40-$7F` claims of c64-https, c64-wireguard, c64-x25519 and
+  c64-ChaCha20-Poly1305. A sibling census left only BASIC's `$80-$8F` free.
+  `make check-footprint` now checks the defaults against that census and
+  against the example cfg's consumer ZP area. The example cfg's area,
+  formerly `$58-$FF`, is now `$02-$7F`.
+- **`SHA2_COMPACT` is a make-target property.** As a consumer define it used
+  to ship the fast code with the compact ZP set and manifest. It is now a
+  build error.
+- **Checks honour `BUILD_DIR`.** The test, bench and footprint tools take
+  `--build-dir`, and the Makefile passes it. Before, they examined `./build`
+  whatever was built.
+- **§8.4 rows are measured.** The K tables' SIZE is taken from the built link
+  (end label minus start label), and REGION and SHARED are checked too.
+  Before, SIZE was compared with a literal 640.
+- **Data-independence gate.** It now times every non-zero length on five
+  messages (all-zero, all-`$FF`, `$55`/`$AA`, two random), and L=0 makes no
+  claim. It is documented as a sampling gate, not a proof.
+- **`make check-footprint` depends on the shipped cfg**, so a `cfg/` edit is
+  measured rather than the stale copy in `build/lib`.
+- **Decimal mode:** updates, finals and `sha256_compress` now start with
+  `CLD` (+2 B per SHA-512 archive, +3 B SHA-256). This is a behaviour change:
+  a D=1 caller used to get wrong digests.
+- Documented: the per-update fixed cost (SHA-384/512 3,885 cycles, SHA-256
+  334), that a final twice is undefined, that `sha2_src` wraps, and that
+  `make -q` never reports up to date.

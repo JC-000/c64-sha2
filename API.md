@@ -1,10 +1,50 @@
 # c64-sha2 API (v0.1.0, ABI 1)
 
-## 1. Entry points
-
 Every routine clobbers A, X, Y and the flags, and none of them is re-entrant:
 do not call into the library from an IRQ while another call is running.
-Both profiles export the identical surface.
+
+| Archive | Algorithms | Built with |
+|---|---|---|
+| `sha2.a` | SHA-384/512 (fast) + SHA-256 | `make lib` |
+| `sha2-sha512.a` | SHA-384/512 (fast) | `make lib-sha512` |
+| `sha2-sha512-compact.a` | SHA-384/512 (compact) | `make lib-sha512-compact` |
+| `sha2-sha256.a` | SHA-256 | `make lib-sha256` |
+
+Both SHA-512 profiles export the identical surface. The SHA-256 code is the
+same in `sha2.a` and `sha2-sha256.a`; it has one profile.
+
+## 0. Calling conditions (every entry point)
+
+* **Decimal mode.** Every entry that does arithmetic clears D itself with
+  `CLD`: the updates, the finals and `sha256_compress` (1 B and 2 cycles
+  each). D is clear when they return. The inits do no arithmetic and leave
+  D alone. Every call in the `decimal` test groups is made with D set.
+* **Final once.** Calling a final twice without an init in between is
+  undefined. The second call re-pads a state the first already padded, and
+  the profiles are not required to agree on what that yields.
+* **The input pointer wraps.** `sha2_src` is advanced as a 16-bit pointer,
+  so input that runs past `$FFFF` continues at `$0000`. Keep
+  `sha2_src + sha2_len` at or below `$10000`.
+* **The default ZP slots are BASIC's** (§3): BASIC must not run during a
+  hash.
+* **Per-call cost** (exact cycles under VICE at 1 MHz, call overhead
+  subtracted, measured by the benches):
+
+  | | fixed cost of one update (0 bytes) | per byte, below a block boundary | one block (steady state) |
+  |---|---:|---:|---:|
+  | SHA-384/512 fast | 3,885 | 54 | 484,448 |
+  | SHA-384/512 compact | 3,885 | 54 | 1,441,178 |
+  | SHA-256 | 334 | 55 | 329,046 |
+
+  Each update in SHA-384/512 pays 3,885 cycles before its first byte. Most
+  of that is adding the length to the 128-bit counter: the counter is
+  updated once per call, in one loop that runs eight times over all 16
+  bytes, so the carry path is the same one the tests exercise. Merge small
+  pieces into one update where you can. A TLS transcript fed record by
+  record pays it once per record. SHA-256's 64-bit counter takes the length
+  times 8 in a single pass, so its fixed cost is 334 cycles.
+
+## 1. SHA-384 / SHA-512 entry points
 
 | Symbol | Kind | Contract |
 |---|---|---|
@@ -44,75 +84,207 @@ Example:
         jsr sha384_final           ; digest in sha384_digest[0..47]
 ```
 
-## 2. Zero page (§2)
+## 2. SHA-256 entry points
 
-| Slot | Default | Bytes | Profiles | Role |
+| Symbol | Kind | Contract |
+|---|---|---|
+| `sha256_init` | code | Start a hash. It sets the chaining value to the IV, the length to 0 and the buffer to empty. BSS does not need zeroing. |
+| `sha256_update` | code | Absorb `sha2_len` bytes (0..65535) from `(sha2_src)`, with the same post-condition as SHA-512: `sha2_src` advanced and `sha2_len` = 0. Can be called any number of times, and zero length is a no-op. |
+| `sha256_final` | code | Pad, compress, and write the 32-byte big-endian digest to `sha256_digest`. |
+| `sha256_compress` | code | **Block-level entry** (see below). Returns C=0 when it ran and C=1 when it refused. |
+| `sha256_block` | data, 64 B | The block buffer. `sha256_compress` reads its input from here. It is also `update`'s internal buffer. |
+| `sha256_digest` | data, 32 B | Valid from `sha256_final` until the next one. |
+
+The same rules apply: init before the first update and after every final,
+and any length can be hashed by chaining updates. The 64-bit bit counter is
+exact for any total a C64 can feed it.
+
+### `sha256_compress`
+
+This entry exists so that HMAC can absorb its 64-byte key block without
+copying it through `update`. It is **not** a raw compression function.
+
+* **Effect.** It absorbs the 64 bytes in `sha256_block` exactly as if they
+  had been passed to `sha256_update`. The block is compressed into the
+  chaining value, and the 64 bytes are counted in the message length, so a
+  later `sha256_final` pads correctly.
+* **Precondition.** No partial block may be buffered: the bytes absorbed
+  since `sha256_init` must total a multiple of 64. That holds right after
+  init, and after any mix of compress calls and updates whose lengths total
+  a multiple of 64.
+* **If the precondition fails.** `sha256_block` is the update buffer, so
+  writing it with a partial block buffered has already overwritten
+  buffered input. The routine returns **C=1** and changes nothing else. The
+  hash in progress is unusable; call `sha256_init`.
+* **On success.** It returns **C=0**. The contents of `sha256_block` are
+  destroyed: they are byte-swapped in place and reused as the message
+  schedule.
+* **Not for hand-padding.** Do not hand-pad a final block through it, and do
+  not read the chaining value directly (it is not exported). Finish every
+  hash with `sha256_final`.
+
+HMAC-SHA256(K, m), with K already padded or hashed to a 64-byte block:
+
+```asm
+        .importzp sha2_src, sha2_len
+        .import   sha256_init, sha256_update, sha256_final
+        .import   sha256_compress, sha256_block, sha256_digest
+
+        ; inner = SHA256(K^ipad || m)
+        jsr sha256_init
+        ldx #63
+@i:     lda key_block, x
+        eor #$36
+        sta sha256_block, x
+        dex
+        bpl @i
+        jsr sha256_compress        ; C=0: nothing was buffered
+        ; sha2_src/sha2_len = m
+        jsr sha256_update
+        jsr sha256_final           ; inner digest in sha256_digest
+        ; copy sha256_digest to inner (32 B), then
+        ; outer = SHA256(K^opad || inner)
+        jsr sha256_init
+        ldx #63
+@o:     lda key_block, x
+        eor #$5c
+        sta sha256_block, x
+        dex
+        bpl @o
+        jsr sha256_compress
+        ; sha2_src = inner, sha2_len = 32
+        jsr sha256_update
+        jsr sha256_final           ; MAC in sha256_digest
+```
+
+`tools/test_sha256.py` checks this exact sequence against Python's
+`hmac.new` for data lengths 0, 32, 55 and 97.
+
+**Porting from c64-https's `sha256.s` (edaab56).** The original is one-shot
+and its HMAC driver pads by hand, so the port is not a rename:
+
+| c64-https | Here |
+|---|---|
+| `input_buffer` / `input_length` (≤ 255 B, hashed by `sha256_update`) | `sha2_src` / `sha2_len`, any length, any number of calls |
+| `sha256_final` copies H to `sha256_hash` | `sha256_final` pads and writes `sha256_digest` |
+| `sha256_process_block` over hand-built padding blocks | `sha256_compress` for the key block only; the message goes through `update` and the padding through `final` |
+
+## 3. Zero page (§2)
+
+| Slot | Default | Bytes | Archives | Role |
 |---|---|---|---|---|
-| `sha2_src` | `$50` | 2 | all | input pointer, consumed by update |
-| `sha2_len` | `$52` | 2 | all | input length, consumed by update |
-| `sha2_kptr` | `$54` | 2 | all | scratch: K[t] pointer during compression, length addend during update |
-| `sha2_wptr` | `$56` | 2 | fast only | scratch: W[t] pointer during compression |
+| `sha2_src` | `$80` | 2 | all | input pointer, consumed by update |
+| `sha2_len` | `$82` | 2 | all | input length, consumed by update |
+| `sha2_kptr` | `$84` | 2 | SHA-512 (`sha2.a`, `sha2-sha512*.a`) | scratch: K[t] pointer during compression, length addend during update |
+| `sha2_wptr` | `$86` | 2 | SHA-512 fast (`sha2.a`, `sha2-sha512.a`) | scratch: W[t] pointer during compression |
 
-The scratch slots are clobbered by every update and final call. To relocate
-any slot, rebuild with `$`-free values (through make, `$80` silently becomes
-0):
+The ZP claim per archive is 8 B for `sha2.a` and `sha2-sha512.a`, 6 B for
+`sha2-sha512-compact.a`, and 4 B for `sha2-sha256.a`. SHA-256 uses only
+`sha2_src` / `sha2_len`.
+
+**Why `$80-$87`.** A census of every sibling library's default zero-page
+claims (c64-https, c64-wireguard, c64-x25519, c64-ChaCha20-Poly1305,
+c64-polyval, c64-mlkem, c64-nist-curves, c64-aes256-ecdsa; commits and
+ranges in `src/zp_config.s`) found `$02-$7F` and `$FB-$FF` fully claimed,
+and the KERNAL owns `$90-$FA`. `$80-$8F` is the only range left. It belongs
+to BASIC: `$80-$8A` is the tail of CHRGET and `$8B-$8F` is the RND seed. So
+**BASIC must not run during a hash**, and a program that returns to BASIC
+afterwards must expect CHRGET to be damaged. The sibling `$40-$7F` claims
+already damage CHRGET at `$73-$7F`, so the fleet imposes this anyway.
+`make check-footprint` re-checks the defaults against the recorded census and
+against the consumer ZP area in the shipped example cfg. It cannot notice a
+sibling that has moved; re-take the census when the fleet changes.
+
+The scratch slots are clobbered by every SHA-512 update and final call. To
+relocate a slot, rebuild with `$`-free values (through make, `$02` silently
+becomes 0):
 
 ```sh
-make lib CONTRACT_ZP_DEFINES='-D sha2_src=0x80 -D sha2_len=0x82 -D sha2_kptr=0x84 -D sha2_wptr=0x86'
+make lib CONTRACT_ZP_DEFINES='-D sha2_src=0x02 -D sha2_len=0x04 -D sha2_kptr=0x06 -D sha2_wptr=0x08'
 ```
 
 `zp_config.s` asserts at assembly time that every slot lies in `$02-$FF`
 and that no two slots overlap. Other library defines (none are consumer
-knobs in phase 1a) go through `CONTRACT_DEFINES`, and `CONTRACT_ZP_DEFINES`
+knobs in phase 1) go through `CONTRACT_DEFINES`. `CONTRACT_ZP_DEFINES`
 reaches `zp_config.s` only (§6.2).
 
-## 3. Segments and placement (§4)
+**The profile is not a define.** `SHA2_COMPACT` selects the compact profile
+only through `make lib-sha512-compact`. Passed any other way, for example
+`make lib CONTRACT_DEFINES='-D SHA2_COMPACT=1'`, it fails the build with
+`SHA2_COMPACT is not a consumer define: build the compact profile with
+make lib-sha512-compact`. Before that guard existed, such a build shipped the
+fast code with the compact ZP set and manifest.
 
-| Segment | Profiles | Contents | Load-bearing attributes |
+## 4. Segments and placement (§4)
+
+| Segment | Archives | Contents | Load-bearing attributes |
 |---|---|---|---|
-| `LIB_SHA2_SHA512_CODE` | all | code | none |
-| `LIB_SHA2_SHA512_RODATA` | all | IVs, K[0..79] (compact also sigma descriptors) | file-emitting type, **never `bss`** |
-| `LIB_SHA2_SHA512_TABLES` | fast only | 12 × 256 B rotate LUTs | **`align = $100`** (constant time; each table is also asserted page-aligned with `lderror`), never `bss` |
-| `LIB_SHA2_SHA512_BSS` | all | hash state, schedule, block buffer, digest | any; zero-init not required |
+| `LIB_SHA2_SHA512_CODE` | SHA-512 | code | none |
+| `LIB_SHA2_SHA512_RODATA` | SHA-512 | IVs, K[0..79] (compact also sigma descriptors) | file-emitting type, **never `bss`** |
+| `LIB_SHA2_SHA512_TABLES` | SHA-512 fast | 12 × 256 B rotate LUTs | **`align = $100`** (constant time; each table is also asserted page-aligned with `lderror`), never `bss` |
+| `LIB_SHA2_SHA512_BSS` | SHA-512 | hash state, schedule, block buffer, digest | any; zero-init not required |
+| `LIB_SHA2_SHA256_CODE` | SHA-256 | code | none |
+| `LIB_SHA2_SHA256_RODATA` | SHA-256 | IV, K[0..63], 12 B sigma descriptors | file-emitting type, **never `bss`**; no alignment (no table is indexed by data) |
+| `LIB_SHA2_SHA256_BSS` | SHA-256 | workspace, chaining value, counter, digest (183 B) | any; zero-init not required |
 
-Segment names carry the algorithm (`SHA512`) so that the SHA-256 code planned
-for later can ship its own `LIB_SHA2_SHA256_*` segments. A consumer linking
-only one algorithm then has no empty segments to map. The annotated template
-is `cfg/sha2-example.cfg` (shipped as `build/lib/sha2-example.cfg`).
+A consumer that links only one algorithm has no empty segments of the
+other to map. In `cfg/sha2-example.cfg` (shipped as
+`build/lib/sha2-example.cfg`) every `LIB_SHA2_*` segment is
+`optional = yes`, so the same cfg links any of the four archives.
 
-## 4. Equates
+## 5. Equates
 
 All of these are exported `: abs`, so imports need no address-size override.
 
-| Equate | sha2.a / sha2-sha512.a | sha2-sha512-compact.a |
-|---|---:|---:|
-| `LIB_SHA2_VERSION_MAJOR` / `_MINOR` / `_PATCH` | 0 / 1 / 0 | 0 / 1 / 0 |
-| `LIB_SHA2_ABI_VERSION` | 1 | 1 |
-| `LIB_SHA2_ZP_USAGE_BYTES` | 8 | 6 |
-| `LIB_SHA2_RESIDENT_BYTES` | 8,960 (measured 8,886) | 1,792 (measured 1,567) |
-| `LIB_SHA2_REU_BANKS_USED` | 0 | 0 |
-| `LIB_SHA2_COLD_BYTES` | 0 | 0 |
-| `LIB_SHA2_UPDATE_MAX` | 65,535 | 65,535 |
-| `LIB_SHA2_PRECALC_sha384_k_{SIZE,REGION,SHARED}` (§8.4) | 640, RODATA, no | 640, RODATA, no |
-| `LIB_SHA2_PRECALC_sha384_rotr_lut_{SIZE,REGION,SHARED}` (§8.4) | 3,072, RODATA, no | (absent) |
+| Equate | sha2.a | sha2-sha512.a | sha2-sha512-compact.a | sha2-sha256.a |
+|---|---:|---:|---:|---:|
+| `LIB_SHA2_VERSION_MAJOR` / `_MINOR` / `_PATCH` | 0 / 1 / 0 | 0 / 1 / 0 | 0 / 1 / 0 | 0 / 1 / 0 |
+| `LIB_SHA2_ABI_VERSION` | 1 | 1 | 1 | 1 |
+| `LIB_SHA2_ZP_USAGE_BYTES` | 8 | 8 | 6 | 4 |
+| `LIB_SHA2_RESIDENT_BYTES` | 10,240 (measured 10,100) | 8,960 (measured 8,888) | 1,792 (measured 1,569) | 1,280 (measured 1,212) |
+| `LIB_SHA2_REU_BANKS_USED` | 0 | 0 | 0 | 0 |
+| `LIB_SHA2_COLD_BYTES` | 0 | 0 | 0 | 0 |
+| `LIB_SHA2_UPDATE_MAX` | 65,535 | 65,535 | 65,535 | 65,535 |
+| `LIB_SHA2_PRECALC_sha384_k_{SIZE,REGION,SHARED}` (§8.4) | 640, RODATA, no | 640, RODATA, no | 640, RODATA, no | (absent) |
+| `LIB_SHA2_PRECALC_sha384_rotr_lut_{SIZE,REGION,SHARED}` (§8.4) | 3,072, RODATA, no | 3,072, RODATA, no | (absent) | (absent) |
+| `LIB_SHA2_PRECALC_sha256_k_{SIZE,REGION,SHARED}` (§8.4) | 256, RODATA, no | (absent) | (absent) | 256, RODATA, no |
 
-RESIDENT is CODE + RODATA + TABLES as placed, rounded up to 256 (§5
-safe direction). BSS is not part of it: fast uses 1,058 B and compact 360 B.
-`make check-footprint` checks each declared figure against the built
-archive.
+* **RESIDENT** is CODE + RODATA + TABLES as placed, rounded up to 256 (§5
+  safe direction). BSS is not part of it. BSS by archive:
 
-The bare forms (`LIB_VERSION_*`, `LIB_ABI_VERSION`, `LIB_PRECALC_*`) are
-**not** exported. They exist for consumers written before the prefixed
-names, and this library has never had such consumers, so the zero-consumer
-carve-out applies.
+  | Archive | BSS |
+  |---|---:|
+  | `sha2.a` | 1,241 B |
+  | `sha2-sha512.a` | 1,058 B |
+  | `sha2-sha512-compact.a` | 360 B |
+  | `sha2-sha256.a` | 183 B |
 
-## 5. Known integration limits
+  `make check-footprint` checks each declared figure against the built
+  archive. It also checks that a precalc row is present exactly when its
+  algorithm is, that each row's SIZE equals the table as built (end label
+  minus start label in a real link), that its REGION matches the segment
+  the table was placed in, and that SHARED is "no".
+* **The bare forms** (`LIB_VERSION_*`, `LIB_ABI_VERSION`, `LIB_PRECALC_*`)
+  are **not** exported. They exist for consumers written before the
+  prefixed names. This library has never had such consumers, so the
+  zero-consumer carve-out applies.
+
+## 6. Known integration limits
 
 * **Name collision with c64-nist-curves.** nist-curves' SHA-384 archive
-  exports `sha384_init`, `sha384_update`, `sha384_final` and
-  `sha384_digest` itself. Linking both libraries into one program fails with
-  duplicate-symbol errors. Phase 1a does not resolve this. The way out is
-  for nist-curves to defer to this library, and that is a cross-repo
-  decision.
-* `sha2_` is this library's own §6.1 shortname prefix, but it has **not yet
-  been entered in the upstream §2 ZP prefix registry**.
+  exports `sha384_init`, `sha384_update`, `sha384_final` and `sha384_digest`
+  itself. Linking both libraries into one program fails with duplicate-symbol
+  errors. The way out is for nist-curves to defer to this library, which is a
+  cross-repo decision.
+* **Name collision with c64-https.** c64-https's own `sha256.s` and `data.s`
+  export `sha256_init`, `sha256_update`, `sha256_final` and `sha256_block`.
+  This library replaces that code; it is not meant to be linked alongside it.
+* **ZP prefix not registered.** `sha2_` is this library's own §6.1 shortname
+  prefix, but it has **not yet been entered in the upstream §2 ZP prefix
+  registry**.
+* **BASIC zero page.** The default slots are in BASIC's `$80-$87` (see §3).
+* **`make -q` never reports up to date.** The consumer-define stamp
+  (`build/.contract_flags`) is refreshed through a `FORCE` prerequisite, so
+  `make -q` always answers "stale". A real `make` still rebuilds only what
+  changed: the stamp file is rewritten only when the `CONTRACT_*` text
+  changes.

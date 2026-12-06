@@ -420,6 +420,7 @@ sig_desc:
 
 k_table:
         .include "sha512_k.inc"
+k_table_end:            ; tools/measure_footprint.py measures the §8.4 row
 
 ; ws is indexed abs,x / abs,y with offsets up to WS_SIZE-1; the layout must
 ; fit one index range.

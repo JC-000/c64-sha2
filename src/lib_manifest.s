@@ -15,7 +15,7 @@
 ;
 ; Built once per archive variant (§6.4): the figures below describe the
 ; archive this object ships in, selected by the same switches as that
-; archive's members (SHA2_WITH_SHA512, SHA2_COMPACT).
+; archive's members (SHA2_WITH_SHA512, SHA2_WITH_SHA256, SHA2_COMPACT).
 ;
 ; RESIDENT basis (§5): the placed span of the library's initialised segments
 ; (LIB_SHA2_SHA512_CODE + _RODATA + _TABLES), including alignment fill
@@ -34,22 +34,40 @@
 ; loudly ("Symbol already defined") rather than ship a false figure.
 ; =============================================================================
 
-.ifndef SHA2_WITH_SHA512
-  .error "lib_manifest.s: no algorithm selected (build through the Makefile)"
+; The profile is a make-target property (see src/zp_config.s): SHA2_COMPACT
+; from anywhere but `make lib-sha512-compact` would make this manifest
+; describe the compact archive while the fast code ships.
+.ifdef SHA2_COMPACT
+  .ifndef SHA2_COMPACT_TARGET
+    .error "SHA2_COMPACT is not a consumer define: build the compact profile with `make lib-sha512-compact`"
+  .endif
 .endif
 
-.ifdef SHA2_COMPACT
+; RESIDENT is the sum of the archive's LIB_SHA2_* initialised segment sizes;
+; the example cfg places TABLES on its own page, so the fill before it is
+; consumer-layout-dependent and not counted.
+.if .defined(SHA2_WITH_SHA512) && .defined(SHA2_WITH_SHA256)
+  ; sha2.a (everything, fast profile)
+  LIB_SHA2_ZP_USAGE_BYTES = 8        ; sha2_src, sha2_len, sha2_kptr, sha2_wptr
+  ; measured 2026-12-06 (after the CLDs): SHA-512 8888 + SHA-256 (912 + 300) = 10100 -> 10240
+  LIB_SHA2_RESIDENT_BYTES = 10240
+.elseif .defined(SHA2_WITH_SHA512) && .defined(SHA2_COMPACT)
   ; sha2-sha512-compact.a
   LIB_SHA2_ZP_USAGE_BYTES = 6        ; sha2_src, sha2_len, sha2_kptr
-  ; measured 2026-12-06: code 787 + rodata 780 + tables 0 = 1567 -> 1792
+  ; measured 2026-12-06 (after the CLDs): code 789 + rodata 780 + tables 0 = 1569 -> 1792
   LIB_SHA2_RESIDENT_BYTES = 1792
-.else
-  ; sha2.a, sha2-sha512.a
+.elseif .defined(SHA2_WITH_SHA512)
+  ; sha2-sha512.a
   LIB_SHA2_ZP_USAGE_BYTES = 8        ; sha2_src, sha2_len, sha2_kptr, sha2_wptr
-  ; measured 2026-12-06: code 5046 + rodata 768 + tables 3072 = 8886 -> 8960
-  ; (sum of segment sizes; the example cfg places TABLES on its own page, so
-  ; the fill before it is consumer-layout-dependent and not counted)
+  ; measured 2026-12-06 (after the CLDs): code 5048 + rodata 768 + tables 3072 = 8888 -> 8960
   LIB_SHA2_RESIDENT_BYTES = 8960
+.elseif .defined(SHA2_WITH_SHA256)
+  ; sha2-sha256.a
+  LIB_SHA2_ZP_USAGE_BYTES = 4        ; sha2_src, sha2_len
+  ; measured 2026-12-06 (after the CLDs): code 912 + rodata 300 = 1212 -> 1280
+  LIB_SHA2_RESIDENT_BYTES = 1280
+.else
+  .error "lib_manifest.s: no algorithm selected (build through the Makefile)"
 .endif
 
 LIB_SHA2_REU_BANKS_USED = 0

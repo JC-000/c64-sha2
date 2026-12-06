@@ -20,9 +20,23 @@
 ; estimate.
 ; =============================================================================
 
+; Assembled once per algorithm family (-D TEST_SHA256 for the SHA-256 PRG):
+; the entry table may only name what the linked archive exports.
+; -D TEST_HTTPS links the c64-https original SHA-256 instead (used only by
+; tools/bench_https_sha256.py, for the size/speed comparison); it has no
+; sha2_src/sha2_len.
+.if .defined(TEST_HTTPS)
+.import sha256_init, sha256_update, sha256_final, sha256_process_block
+.import sha256_block, sha256_hash, input_buffer, input_length
+.elseif .defined(TEST_SHA256)
+.import sha256_init, sha256_update, sha256_final, sha256_compress
+.import sha256_digest, sha256_block
+.importzp sha2_src, sha2_len
+.else
 .import sha384_init, sha512_init, sha384_update, sha512_update
 .import sha384_final, sha512_final, sha384_digest, sha512_digest
 .importzp sha2_src, sha2_len
+.endif
 
 .export sha2_test_msg, bench_run, bench_vec, bench_cycles, bench_rts
 .export test_entry_table
@@ -95,9 +109,18 @@ bench_rts:
 ; Referencing every entry point keeps the archive member linked even though
 ; only the host calls them.
 test_entry_table:
+.if .defined(TEST_HTTPS)
+        .word sha256_init, sha256_update, sha256_final, sha256_process_block
+        .word sha256_block, sha256_hash, input_buffer, input_length
+.elseif .defined(TEST_SHA256)
+        .word sha256_init, sha256_update, sha256_final, sha256_compress
+        .word sha256_digest, sha256_block
+        .byte sha2_src, sha2_len
+.else
         .word sha384_init, sha512_init, sha384_update, sha512_update
         .word sha384_final, sha512_final, sha384_digest, sha512_digest
         .byte sha2_src, sha2_len
+.endif
 
 .segment "BSS"
 sha2_test_msg:    .res MSG_BUF_SIZE

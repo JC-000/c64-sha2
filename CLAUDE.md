@@ -7,12 +7,20 @@ Guidance for Claude Code working in this repository.
 SHA-2 hashing for the Commodore 64 (6502, ca65/ld65). The library is a
 c64-lib-contract adopter, conformant at SPEC v1.3.0 except where API.md §5
 says otherwise. Shortname `sha2`, equates `LIB_SHA2_*`, ZP slots and
-internal symbols `sha2_*`. Phase 1a provides SHA-384/512 in two profiles,
-fast and compact. SHA-256 (`src/sha256.s`, `make lib-sha256`,
-`LIB_SHA2_SHA256_*` segments) is planned.
+internal symbols `sha2_*`.
 
-Read alongside: `README.md` (sizes, cycles, tests), `API.md` (ABI, ZP,
-segments, equates), `docs/redgreen-phase1a.md`.
+What the library provides:
+- **SHA-384/512** in two profiles, fast and compact. Phase 1a.
+- **SHA-256** in one profile (`src/sha256.s`, `make lib-sha256`,
+  `LIB_SHA2_SHA256_*` segments). Phase 1b. It replaces c64-https's
+  `sha256.s`, and README.md has the co-measured comparison.
+
+Read alongside:
+- `README.md`: sizes, cycles, tests.
+- `API.md`: ABI, ZP, segments, equates, and the `sha256_compress`
+  contract.
+- `docs/redgreen-phase1a.md`, `docs/redgreen-phase1b.md`, and
+  `docs/redgreen-1a-review-fixes.md` (the phase 1a review's seven fixes).
 
 ## Working practice (mandatory on any change to src/, tools/, test/, cfg/ or the Makefile)
 
@@ -26,10 +34,12 @@ Two gates apply to every change, however small: a **red/green test** and an
   body. A check you have not watched fail is not a check.
 - **Red for the right reason.** A digest mismatch and a post-condition
   failure are different reds. Say which one you got.
-- **Red in the right configuration.** Name the profile (fast or compact) and
-  the archive that went red. Streaming code (`sha512_stream.inc`) and the
-  constants (`sha512_iv.inc`, `sha512_k.inc`) are shared by both profiles.
-  The compression functions are not shared.
+- **Red in the right configuration.** Name the profile (fast, compact or
+  sha256) and the archive that went red.
+  - Shared between the two SHA-512 profiles: the streaming code
+    (`sha512_stream.inc`) and the constants (`sha512_iv.inc`,
+    `sha512_k.inc`). Their compression functions are not shared.
+  - SHA-256 shares no code with SHA-512. Its streaming code is its own.
 - **A surviving mutation is a finding.** Phase 1a's first carry-chain
   mutation survived because the counter's loop could not see any carry a
   test can produce. The fix was to restructure the code so it could be
@@ -58,7 +68,8 @@ comments, and grep every quote and `file:line` it cites.
 ### 3. Measurement, not prediction
 
 Any change that costs bytes or claims a speedup cites `tools/bench_sha512.py`
-before and after, in one session, and reruns `make check-footprint`. Update
+or `tools/bench_sha256.py` before and after, in one session, and reruns
+`make check-footprint`. Update
 `LIB_SHA2_RESIDENT_BYTES` in `src/lib_manifest.s` from the measurement
 (round up to 256), never by estimate.
 
@@ -67,7 +78,24 @@ before and after, in one session, and reruns `make check-footprint`. Update
 - **No data-dependent branches.** Branches may depend on lengths and round
   indices only. The fast profile's rotate LUTs are data-indexed, so they
   must stay page-aligned (they are asserted with `lderror`). The bench fails
-  a length whose cycle count differs between two random messages.
+  a non-zero length whose cycle count differs across five messages
+  (all-zero, all-$FF, $55/$AA, two random). That is a sampling gate, not a
+  proof, and L=0 claims nothing.
+- **Decimal mode:** every entry that reaches ADC (update, final,
+  `sha256_compress`) starts with `CLD`. A new arithmetic entry needs one
+  too; the `decimal` test groups catch a missing one.
+- **ZP defaults are `$80-$87`,** the only range a census of every sibling and
+  the KERNAL left free (BASIC's CHRGET tail and RND seed). Do not move them
+  without re-taking the census in `src/zp_config.s` and
+  `tools/measure_footprint.py` (`SIBLING_ZP`); `make check-footprint` fails
+  a default that lands in a recorded claim or in the example cfg's consumer
+  ZP area.
+- **The compact profile is a make-target property.** `SHA2_COMPACT` without
+  `SHA2_COMPACT_TARGET` (set only by `VDEFS_sha512-compact`) is a build
+  error in `zp_config.s`, `lib_manifest.s` and `precalc_manifest.s`.
+- **Tools take `--build-dir`.** Every Makefile recipe that runs a tool
+  passes `$(BUILD_DIR)`. A new tool that reads the build must do the same,
+  or `BUILD_DIR=x` runs examine a stale `./build`.
 - **Carry chains:** never put `CPX`/`CPY`/`CMP` between the ADCs of a
   multi-byte add. Use INX/BNE or DEC/BNE loop control, or unroll.
 - **ZP:** values passed through make must be `$`-free (`0x80`, not `$80`).
@@ -76,12 +104,19 @@ before and after, in one session, and reruns `make check-footprint`. Update
   deliberately not `.ifndef`-guarded.
 - **Member isolation (§6.1):** `lib_version.s`, `lib_manifest.s` and
   `precalc_manifest.s` hold equates only. Do not add code or data to them.
+- **Constants are derived, never hand-edited.** `src/sha256_consts.inc` is
+  generated by `tools/gen_sha256_consts.py`. `make check-consts` fails if
+  anyone edits it.
+- **`sha256_compress` counts its block in the length and refuses (C=1)
+  with a partial block buffered.** HMAC depends on both properties. The
+  `compress` group of `tools/test_sha256.py` pins them.
 
 ## Build and test
 
 ```sh
 make                         # archives + test PRGs
 make check-footprint         # sizes vs manifests (no VICE)
+make check-consts            # SHA-256 IV/K include vs derivation (no VICE)
 make test HARNESS_PYTHON=<python with c64-test-harness>
 make bench HARNESS_PYTHON=<python with c64-test-harness>
 ```

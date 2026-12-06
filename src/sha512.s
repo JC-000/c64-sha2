@@ -478,6 +478,7 @@ shr_7:
 
 k_table:
         .include "sha512_k.inc"
+k_table_end:            ; tools/measure_footprint.py measures the §8.4 row
 
 ; ===========================================================================
 ; Within-byte shift LUTs for the fused rotates, k in 2..7:
