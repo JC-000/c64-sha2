@@ -6,6 +6,12 @@ whenever an entry point's behaviour or the exported surface changes.
 
 ## [Unreleased]
 
+### Documentation
+
+- API.md §6: c64-nist-curves v0.17.0 no longer exports `sha384_*`, so the
+  silent name collision is limited to its v0.16.0 and earlier. Says how to link
+  the two from v0.17.0 on, and to remove the old `nistcurves-p384-sha384.a`.
+
 ## [0.1.1] - 2026-12-08
 
 Build and documentation fixes. The library code and ABI are unchanged.

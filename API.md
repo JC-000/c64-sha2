@@ -319,12 +319,13 @@ All of these are exported `: abs`, so imports need no address-size override.
 
 ## 6. Known integration limits
 
-* **Name collision with c64-nist-curves, usually SILENT.** Through v0.16.0,
-  nist-curves exports its own `sha384_init`, `sha384_update`, `sha384_final`
-  and `sha384_digest` from its full, `app-owned`, `p384-curve*` and
-  `p384-sha384` archives. Linked beside this library, ld65 normally exits 0
-  and takes `sha384_*` from whichever archive comes first on the command
-  line. If that is nist-curves', the code reads `sha_src` / `sha_len` while
+* **Name collision with c64-nist-curves v0.16.0 and earlier, usually SILENT.**
+  Fixed in nist-curves v0.17.0, which has no SHA-384 of its own and uses this
+  library. Through v0.16.0, nist-curves exports its own `sha384_init`,
+  `sha384_update`, `sha384_final` and `sha384_digest` from its full, `onchip`,
+  `app-owned`, `p384-curve*` and `p384-sha384` archives. Linked beside this
+  library, ld65 normally exits 0 and takes `sha384_*` from whichever archive
+  comes first on the command line. If that is nist-curves', the code reads `sha_src` / `sha_len` while
   the caller sets `sha2_src` / `sha2_len`, so it hashes the wrong bytes. A
   duplicate-symbol error appears only when something pulls in both members,
   for example a program that also references `sha512_init`.
@@ -332,6 +333,15 @@ All of these are exported `: abs`, so imports need no address-size override.
     SHA-384 (for P-384: `p384-verify` or `p384-verify-onchip`).
   * Do not use that version's `ecdsa_verify_with_message_384` with this
     library. Hash first, then call `ecdsa_verify_384`.
+  * With v0.17.0 or later, any of its archives can be linked with this library,
+    and `ecdsa_verify_with_message_384` needs one of the SHA-512 archives here
+    (`sha2.a`, `sha2-sha512.a` or `sha2-sha512-compact.a`), placed after the
+    nist-curves archive.
+  * When upgrading, remove the old `nistcurves-p384-sha384.a` from the link
+    line, wherever it is. First on the line or after this library, it still
+    supplies `sha_src` / `sha_len`, so code that missed the rename links cleanly
+    and hashes the wrong bytes. Ahead of this library, it can also supply the
+    old `sha384_*` to code that did rename and calls them directly.
 * **Name collision with c64-https.** c64-https's own `sha256.s` and `data.s`
   export `sha256_init`, `sha256_update`, `sha256_final` and `sha256_block`.
   This library replaces that code; it is not meant to be linked alongside it.
