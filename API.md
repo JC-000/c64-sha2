@@ -346,8 +346,3 @@ All of these are exported `: abs`, so imports need no address-size override.
   multi-library program (c64-https, for example) must not copy that area as
   it is: it has to carve its ZEROPAGE area around every linked library's
   slots.
-* **`make -q` never reports up to date.** The consumer-define stamp
-  (`build/.contract_flags`) is refreshed through a `FORCE` prerequisite, so
-  `make -q` always answers "stale". A real `make` still rebuilds only what
-  changed: the stamp file is rewritten only when the `CONTRACT_*` text
-  changes.

@@ -97,6 +97,11 @@ or `tools/bench_sha256.py` before and after, in one session, and reruns
   second layer, `SHA2_COMPACT` without `SHA2_COMPACT_TARGET` (set only by
   `VDEFS_sha512-compact`) is a build error in `zp_config.s`,
   `lib_manifest.s` and `precalc_manifest.s`.
+- **Define changes are forced, not timed.** `CONTRACT_*` text is compared with
+  the stamp at parse time, and a mismatch adds the phony `flags-changed`
+  prerequisite to every object, archive and PRG. A new output must list
+  `$(FLAGS_FORCE)` as a normal prerequisite. Never go back to comparing the
+  stamp's mtime. `make check-flags`, under make 3.81 and 4.x.
 - **The footprint population comes from the Makefile** (`make
   print-variants`). A new variant is checked without editing the tool. A
   new algorithm member must be added to `ALG_OF_MEMBER` in

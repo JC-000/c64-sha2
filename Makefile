@@ -87,16 +87,27 @@ ARCHIVES := $(foreach v,$(VARIANTS),$(ARCHIVE_$(v)))
 SHIPPED  := $(LIB_DIR)/sha2-example.cfg
 
 # -----------------------------------------------------------------------------
-# Consumer-define staleness. The stamp holds the current CONTRACT_* text and
-# is rewritten only when that text changes, so every object (which depends on
-# it) reassembles exactly when a consumer's -D set changes and not otherwise.
+# Consumer-define staleness. The stamp records the CONTRACT_* text the outputs
+# were built with. It is COMPARED here, at parse time; on a mismatch every
+# object, archive and PRG gets the phony prerequisite `flags-changed`, whose
+# recipe deletes the old outputs and writes the new stamp. Staleness must not
+# rest on the stamp's mtime: GNU Make 3.81 compares whole seconds, so an
+# override given in the second of the previous build was dropped for good.
+# Do not write the stamp or delete anything at parse time (make -n / -q would).
+# $(FLAGS_FORCE) must stay a NORMAL prerequisite of every output: an order-only
+# one does not force a rebuild. `make check-flags` tests all of this.
 # -----------------------------------------------------------------------------
 FLAGS_STAMP := $(BUILD_DIR)/.contract_flags
-FLAGS_TEXT  := CONTRACT_DEFINES=$(CONTRACT_DEFINES) CONTRACT_ZP_DEFINES=$(CONTRACT_ZP_DEFINES)
+FLAGS_TEXT  := $(strip CONTRACT_DEFINES=$(CONTRACT_DEFINES) CONTRACT_ZP_DEFINES=$(CONTRACT_ZP_DEFINES))
+FLAGS_OLD   := $(strip $(shell cat '$(FLAGS_STAMP)' 2>/dev/null))
+FLAGS_FORCE :=
+ifneq ($(FLAGS_OLD),$(FLAGS_TEXT))
+FLAGS_FORCE := flags-changed
+endif
 
 .PHONY: all lib lib-sha512 lib-sha512-compact lib-sha256 test-prgs test \
         test-fast test-compact test-sha256 bench check-footprint \
-        check-consts print-variants clean FORCE
+        check-consts check-flags print-variants clean flags-changed
 
 .DEFAULT_GOAL := all
 
@@ -110,21 +121,22 @@ lib-sha256:         $(ARCHIVE_sha256) $(SHIPPED)
 $(BUILD_DIR) $(LIB_DIR) $(OBJ_DIR)/test $(foreach v,$(VARIANTS),$(OBJ_DIR)/$(v)):
 	mkdir -p $@
 
-$(FLAGS_STAMP): FORCE | $(BUILD_DIR)
-	@printf '%s\n' '$(FLAGS_TEXT)' > $@.new
-	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
-
-FORCE:
+# Deletes every variant's outputs, not just the ones being built: the stamp
+# speaks for the whole tree. Files only; make has already decided that the
+# directories exist.
+flags-changed: | $(BUILD_DIR)
+	rm -f $(OBJ_DIR)/*/*.o $(OBJ_DIR)/*/*.o.d $(LIB_DIR)/*.a $(BUILD_DIR)/*.prg
+	@printf '%s\n' '$(FLAGS_TEXT)' > $(FLAGS_STAMP)
 
 # Per-variant object and archive rules.
 #   $(1) = variant name
 define VARIANT_RULES
-$(OBJ_DIR)/$(1)/%.o: $(SRC_DIR)/%.s $(FLAGS_STAMP) Makefile | $(OBJ_DIR)/$(1)
+$(OBJ_DIR)/$(1)/%.o: $(SRC_DIR)/%.s $(FLAGS_FORCE) Makefile | $(OBJ_DIR)/$(1)
 	$$(CA65) $$(ASFLAGS) $$(VDEFS_$(1)) $$(CONTRACT_DEFINES) $$(if $$(filter zp_config,$$*),$$(CONTRACT_ZP_DEFINES)) --create-dep $$@.d -o $$@ $$<
 
-$(ARCHIVE_$(1)): $(addprefix $(OBJ_DIR)/$(1)/,$(addsuffix .o,$(MEMBERS_$(1)))) | $(LIB_DIR)
+$(ARCHIVE_$(1)): $(addprefix $(OBJ_DIR)/$(1)/,$(addsuffix .o,$(MEMBERS_$(1)))) $(FLAGS_FORCE) | $(LIB_DIR)
 	rm -f $$@
-	$$(AR65) a $$@ $$^
+	$$(AR65) a $$@ $$(filter %.o,$$^)
 endef
 
 $(foreach v,$(VARIANTS),$(eval $(call VARIANT_RULES,$(v))))
@@ -143,10 +155,10 @@ PROFILES := fast compact sha256
 TEST_OBJ_sha512 := $(OBJ_DIR)/test/test_main.o
 TEST_OBJ_sha256 := $(OBJ_DIR)/test/test_main_sha256.o
 
-$(TEST_OBJ_sha512): $(TEST_DIR)/test_main.s $(FLAGS_STAMP) Makefile | $(OBJ_DIR)/test
+$(TEST_OBJ_sha512): $(TEST_DIR)/test_main.s $(FLAGS_FORCE) Makefile | $(OBJ_DIR)/test
 	$(CA65) $(ASFLAGS) $(CONTRACT_DEFINES) --create-dep $@.d -o $@ $<
 
-$(TEST_OBJ_sha256): $(TEST_DIR)/test_main.s $(FLAGS_STAMP) Makefile | $(OBJ_DIR)/test
+$(TEST_OBJ_sha256): $(TEST_DIR)/test_main.s $(FLAGS_FORCE) Makefile | $(OBJ_DIR)/test
 	$(CA65) $(ASFLAGS) -D TEST_SHA256=1 $(CONTRACT_DEFINES) --create-dep $@.d -o $@ $<
 
 PROFILE_ARCHIVE_fast    := $(ARCHIVE_sha512)
@@ -157,7 +169,7 @@ PROFILE_OBJ_compact     := $(TEST_OBJ_sha512)
 PROFILE_OBJ_sha256      := $(TEST_OBJ_sha256)
 
 define PRG_RULES
-$(BUILD_DIR)/sha2-test-$(1).prg: $(PROFILE_OBJ_$(1)) $(PROFILE_ARCHIVE_$(1)) $(CFG_DIR)/test.cfg
+$(BUILD_DIR)/sha2-test-$(1).prg: $(PROFILE_OBJ_$(1)) $(PROFILE_ARCHIVE_$(1)) $(CFG_DIR)/test.cfg $(FLAGS_FORCE)
 	$$(LD65) -C $(CFG_DIR)/test.cfg -o $$@ -m $(BUILD_DIR)/sha2-test-$(1).map -Ln $(BUILD_DIR)/labels-$(1)-raw.txt --dbgfile $(BUILD_DIR)/sha2-test-$(1).dbg $(PROFILE_OBJ_$(1)) $(PROFILE_ARCHIVE_$(1))
 	sed 's/^al \([0-9a-fA-F]\{2\}\)\([0-9a-fA-F]\{4\}\) /al C:\2 /' $(BUILD_DIR)/labels-$(1)-raw.txt > $(BUILD_DIR)/labels-$(1).txt
 endef
@@ -197,6 +209,11 @@ check-footprint: $(ARCHIVES) $(SHIPPED)
 # added here is checked without editing the tool.
 print-variants:
 	@$(foreach v,$(VARIANTS),echo '$(notdir $(ARCHIVE_$(v))) $(MEMBERS_$(v))';)
+
+# A changed CONTRACT_* set reaches every archive. Tests the make that runs it,
+# in a temp dir; run it under both GNU Make 3.81 and 4.x.
+check-flags:
+	$(PYTHON) $(TOOLS_DIR)/check_flags.py $(MAKE)
 
 # src/sha256_consts.inc is generated; this fails if it was hand-edited.
 check-consts:

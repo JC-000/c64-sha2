@@ -7,6 +7,14 @@ whenever an entry point's behaviour or the exported surface changes.
 ## [Unreleased]
 
 ### Fixed
+- **A changed `CONTRACT_DEFINES` / `CONTRACT_ZP_DEFINES` could be ignored
+  silently.** With GNU Make 3.81, the version macOS ships, an override given
+  in the same second as the previous build was dropped: the build succeeded
+  with the old zero-page addresses, and repeating the command did not help.
+  v0.1.0 is affected; the workaround is `make clean` after changing either
+  variable. A change now forces every output to be rebuilt whatever the file
+  times say, and `make check-flags` tests it. `make -q` now also reports up to
+  date correctly. Red/green: `docs/redgreen-check-flags.md`.
 - API.md §6 said that linking this library beside c64-nist-curves' SHA-384
   fails with duplicate-symbol errors. It usually links silently, and the
   first archive on the command line supplies `sha384_*`. The section now says

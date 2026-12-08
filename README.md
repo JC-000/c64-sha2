@@ -30,14 +30,15 @@ make lib-sha512-compact   # build/lib/sha2-sha512-compact.a
 make lib-sha256           # build/lib/sha2-sha256.a
 make check-footprint      # measure each archive, check its §5/§8.4 manifest
 make check-consts         # src/sha256_consts.inc still matches its derivation
+make check-flags          # a changed CONTRACT_* set reaches every archive
 ```
 
 Consumers link one archive with their own config. Start from
 `build/lib/sha2-example.cfg` and keep its annotated `LIB_SHA2_*` lines. API
 and integration details are in [API.md](API.md).
 
-The default zero-page slots are `$80-$87`, in BASIC's CHRGET tail and RND
-seed: a census of the sibling libraries and the KERNAL left nothing else
+The default zero-page slots are `$80-$87`, in the tail of BASIC's CHRGET: a
+census of the sibling libraries and the KERNAL left nothing else
 free. Two consequences follow.
 
 * BASIC must not run during a hash.
