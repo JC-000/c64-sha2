@@ -319,11 +319,19 @@ All of these are exported `: abs`, so imports need no address-size override.
 
 ## 6. Known integration limits
 
-* **Name collision with c64-nist-curves.** nist-curves' SHA-384 archive
-  exports `sha384_init`, `sha384_update`, `sha384_final` and `sha384_digest`
-  itself. Linking both libraries into one program fails with duplicate-symbol
-  errors. The way out is for nist-curves to defer to this library, which is a
-  cross-repo decision.
+* **Name collision with c64-nist-curves, usually SILENT.** Through v0.16.0,
+  nist-curves exports its own `sha384_init`, `sha384_update`, `sha384_final`
+  and `sha384_digest` from its full, `app-owned`, `p384-curve*` and
+  `p384-sha384` archives. Linked beside this library, ld65 normally exits 0
+  and takes `sha384_*` from whichever archive comes first on the command
+  line. If that is nist-curves', the code reads `sha_src` / `sha_len` while
+  the caller sets `sha2_src` / `sha2_len`, so it hashes the wrong bytes. A
+  duplicate-symbol error appears only when something pulls in both members,
+  for example a program that also references `sha512_init`.
+  * With nist-curves v0.16.0 or earlier, use only its archives without
+    SHA-384 (for P-384: `p384-verify` or `p384-verify-onchip`).
+  * Do not use that version's `ecdsa_verify_with_message_384` with this
+    library. Hash first, then call `ecdsa_verify_384`.
 * **Name collision with c64-https.** c64-https's own `sha256.s` and `data.s`
   export `sha256_init`, `sha256_update`, `sha256_final` and `sha256_block`.
   This library replaces that code; it is not meant to be linked alongside it.

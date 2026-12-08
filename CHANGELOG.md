@@ -6,6 +6,12 @@ whenever an entry point's behaviour or the exported surface changes.
 
 ## [Unreleased]
 
+### Fixed
+- API.md §6 said that linking this library beside c64-nist-curves' SHA-384
+  fails with duplicate-symbol errors. It usually links silently, and the
+  first archive on the command line supplies `sha384_*`. The section now says
+  so and names the nist-curves archives that are safe. Documentation only.
+
 ## [0.1.0] - 2026-12-08
 
 First release: SHA-256, SHA-384 and SHA-512. `LIB_SHA2_ABI_VERSION` is 1. The
