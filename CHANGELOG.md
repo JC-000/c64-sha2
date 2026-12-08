@@ -6,6 +6,12 @@ whenever an entry point's behaviour or the exported surface changes.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-08
+
+First release: SHA-256, SHA-384 and SHA-512. `LIB_SHA2_ABI_VERSION` is 1. The
+"Fixed" sections below record defects found by review before this release; no
+tagged version ever had them.
+
 ### Added (phase 1a)
 - SHA-384 and SHA-512 (FIPS 180-4 §6.4/§6.5), streaming:
   `sha384_init` / `sha512_init`, `sha384_update` = `sha512_update`,
