@@ -335,9 +335,6 @@ All of these are exported `: abs`, so imports need no address-size override.
 * **Name collision with c64-https.** c64-https's own `sha256.s` and `data.s`
   export `sha256_init`, `sha256_update`, `sha256_final` and `sha256_block`.
   This library replaces that code; it is not meant to be linked alongside it.
-* **ZP prefix not registered.** `sha2_` is this library's own §6.1 shortname
-  prefix, but it has **not yet been entered in the upstream §2 ZP prefix
-  registry**.
 * **BASIC zero page.** The default slots are in BASIC's `$80-$87`, and
   returning to BASIC after a hash breaks it unless they are restored (see
   §3 for the remedy).

@@ -6,6 +6,10 @@ whenever an entry point's behaviour or the exported surface changes.
 
 ## [Unreleased]
 
+### Changed
+- The `sha2_` zero-page prefix is registered to this library in
+  c64-lib-contract v1.3.1 (§2). API.md §6 no longer lists it as missing.
+
 ### Fixed
 - **A changed `CONTRACT_DEFINES` / `CONTRACT_ZP_DEFINES` could be ignored
   silently.** With GNU Make 3.81, the version macOS ships, an override given
