@@ -7,7 +7,13 @@
 check examines the tree it was asked about (it once read ./build whatever
 BUILD_DIR said, and went green on a stale tree).
 
-For every archive in <build-dir>/lib/ this:
+Population: the archive variants come from the Makefile (`make
+print-variants`: archive name and member list), and each archive's
+algorithms are derived from its members. Any .a in <build-dir>/lib that no
+variant builds is a failure, as is an archive whose members differ from the
+Makefile's list.
+
+For every archive in that population this:
   1. links test/footprint_stub.s (assembled with the archive's algorithm
      switches, so it imports that archive's whole public surface) against the
      archive with the SHIPPED <build-dir>/lib/sha2-example.cfg, and reads the
@@ -18,8 +24,10 @@ For every archive in <build-dir>/lib/ this:
 Checks (--check), each per archive:
   * RESIDENT: LIB_SHA2_RESIDENT_BYTES >= CODE+RODATA+TABLES as placed (§5
     basis), a multiple of 256, and less than 256 above the measurement.
-  * ZP: LIB_SHA2_ZP_USAGE_BYTES == 2 x the zeropage exports of zp_config.o
-    (every slot is a 2-byte pointer/counter; see src/zp_config.s).
+  * ZP: zp_config.o's zeropage exports == the union of the other members'
+    zeropage imports (the claim is what the code uses, in both directions),
+    and LIB_SHA2_ZP_USAGE_BYTES == 2 x that count (every slot is a 2-byte
+    pointer/counter; see src/zp_config.s).
   * REU_BANKS_USED == 0, COLD_BYTES == 0, UPDATE_MAX == 65535.
   * §8.4 rows: present iff the algorithm is. SIZE is MEASURED from the link
     (end label minus start label for the K tables, the TABLES segment for the
@@ -55,12 +63,11 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 STUB = os.path.join(ROOT, "test", "footprint_stub.s")
 ZP_SRC = os.path.join(ROOT, "src", "zp_config.s")
 
-ARCHIVES = {
-    "sha2.a":                ("sha512", "sha256"),
-    "sha2-sha512.a":         ("sha512",),
-    "sha2-sha512-compact.a": ("sha512",),
-    "sha2-sha256.a":         ("sha256",),
-}
+# The archive population is NOT listed here: it comes from the Makefile
+# (`make print-variants`), and an archive's algorithms are derived from its
+# members. A member name not in this map or in COMMON_MEMBERS fails the check.
+ALG_OF_MEMBER = {"sha512": "sha512", "sha512_compact": "sha512", "sha256": "sha256"}
+COMMON_MEMBERS = {"lib_version", "zp_config", "lib_manifest", "precalc_manifest"}
 SEG = {"sha512": "LIB_SHA2_SHA512_", "sha256": "LIB_SHA2_SHA256_"}
 STUB_DEF = {"sha512": "FP_SHA512", "sha256": "FP_SHA256"}
 MEMBERS = {"sha512": ("sha512.o", "sha512_compact.o"), "sha256": ("sha256.o",)}
@@ -168,6 +175,53 @@ def od65_exports(obj):
     return result
 
 
+def od65_imports(obj):
+    """name -> address size of every import of obj."""
+    out = run(["od65", "--dump-imports", obj])
+    count = re.search(r"Count:\s*(\d+)", out)
+    entries = re.split(r"\n\s*Index:\s*\d+\s*\n", out)[1:]
+    if count is None or len(entries) != int(count.group(1)):
+        sys.exit(f"od65 import parse mismatch in {obj}")
+    result = {}
+    for e in entries:
+        n = re.search(r'Name:\s*"([^"]+)"', e)
+        s = re.search(r"Address size:\s*0x[0-9A-Fa-f]+\s+\((\w+)\)", e)
+        if n is None or s is None:
+            sys.exit(f"od65 import entry unparsed in {obj}:\n{e}")
+        result[n.group(1)] = s.group(1)
+    return result
+
+
+def population(failures):
+    """archive -> (algorithms, expected members), from `make print-variants`.
+
+    Also fails any .a in the lib dir that no variant produces."""
+    out = run(["make", "-s", "-C", ROOT, "print-variants"])
+    pop = {}
+    for line in out.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        archive, members = words[0], words[1:]
+        algs = []
+        for m in members:
+            if m in ALG_OF_MEMBER:
+                if ALG_OF_MEMBER[m] not in algs:
+                    algs.append(ALG_OF_MEMBER[m])
+            elif m not in COMMON_MEMBERS:
+                failures.append(f"{archive}: unknown member {m} (Makefile)")
+        if not algs:
+            failures.append(f"{archive}: no algorithm member (Makefile)")
+        pop[archive] = (tuple(algs), sorted(m + ".o" for m in members))
+    if not pop:
+        sys.exit("make print-variants listed no archive variant")
+    if os.path.isdir(LIB):
+        for f in sorted(os.listdir(LIB)):
+            if f.endswith(".a") and f not in pop:
+                failures.append(f"{f}: in {LIB} but no Makefile variant builds it")
+    return pop
+
+
 def od65_segments(obj):
     """Names of the segments this object puts bytes in. ca65 emits the
     default segments (CODE, RODATA, BSS, DATA, ZEROPAGE, NULL) in every
@@ -201,14 +255,18 @@ def measure(archive, algs):
     if not members:
         sys.exit(f"{archive}: ar65 lists no members")
     run(["ar65", "x", apath] + members, cwd=work)   # x needs explicit names
-    exports, member_exports, member_segs = {}, {}, {}
+    exports, member_exports, member_segs, zp_imports = {}, {}, {}, set()
     for m in members:
         p = os.path.join(work, m)
         member_exports[m] = od65_exports(p)
         for n, v in member_exports[m].items():
             exports[n] = (v[0], v[1], m)
         member_segs[m] = od65_segments(p)
-    return segs, labels, members, exports, member_exports, member_segs
+        if m != "zp_config.o":
+            zp_imports |= {n for n, s in od65_imports(p).items()
+                           if s == "zeropage"}
+    return (segs, labels, members, exports, member_exports, member_segs,
+            zp_imports)
 
 
 def region_of(addr, segs):
@@ -271,11 +329,14 @@ def main():
     set_build_dir(args.build_dir)
     failures = []
     rows = []
-    for archive, algs in ARCHIVES.items():
+    pop = population(failures)
+    for archive, (algs, want_members) in pop.items():
         if not os.path.exists(os.path.join(LIB, archive)):
             failures.append(f"{archive}: not built")
             continue
-        segs, labels, members, exp, mexp, msegs = measure(archive, algs)
+        if not algs:
+            continue
+        segs, labels, members, exp, mexp, msegs, zp_imp = measure(archive, algs)
 
         def fail(msg, archive=archive):
             failures.append(f"{archive}: {msg}")
@@ -283,6 +344,8 @@ def main():
         if not members or not exp or not segs or not labels:
             fail("empty measurement population")
             continue
+        if sorted(members) != want_members:
+            fail(f"members {sorted(members)} != Makefile {want_members}")
 
         size = {k: 0 for k in KINDS}
         for a in algs:
@@ -315,6 +378,15 @@ def main():
               if m == "zp_config.o" and s == "zeropage"]
         if not zp:
             fail("zp_config.o exports no zeropage slot")
+        # The claim must be what the code uses: zp_config's slots must equal
+        # the union of the other members' zeropage imports. (Comparing the
+        # manifest with zp_config alone is a self-comparison: both come from
+        # the same switches, so an over-claim in both passed.)
+        if not zp_imp:
+            fail("no member imports a zeropage slot")
+        if set(zp) != zp_imp:
+            fail(f"zp_config slots {sorted(zp)} != slots the members import "
+                 f"{sorted(zp_imp)}")
         z = val("LIB_SHA2_ZP_USAGE_BYTES")
         if z is not None and z != 2 * len(zp):
             fail(f"ZP_USAGE_BYTES {z} != 2 x {len(zp)} slots {sorted(zp)}")

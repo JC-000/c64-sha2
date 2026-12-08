@@ -4,6 +4,12 @@ SHA-256, SHA-384 and SHA-512 (FIPS 180-4) for the Commodore 64, in 6502
 assembly (ca65/ld65). This is a c64-lib-contract adopter (SPEC v1.3.0) with
 library shortname `sha2`.
 
+**Status: 0.1.0, unreleased.** No version is tagged yet, so pin a commit. All
+tests and cycle counts are from VICE; nothing has been run on real hardware.
+`sha2.a` is link-checked, but the test PRGs link the individual
+implementations, not that combined archive. HMAC, HMAC-DRBG and HKDF are not
+included; `sha256_compress` is the entry an HMAC builds on (API.md §2).
+
 | Archive | Contents | Built with |
 |---|---|---|
 | `build/lib/sha2.a` | SHA-384/512 fast + SHA-256 ("everything") | `make lib` |
@@ -32,8 +38,18 @@ and integration details are in [API.md](API.md).
 
 The default zero-page slots are `$80-$87`, in BASIC's CHRGET tail and RND
 seed: a census of the sibling libraries and the KERNAL left nothing else
-free. BASIC must not run during a hash. API.md §3 has the census and how to
-relocate the slots.
+free. Two consequences follow.
+
+* BASIC must not run during a hash.
+* **Returning to BASIC after a hash breaks BASIC.** The hash leaves a `BRK`
+  inside CHRGET at `$82`. Measured in VICE: with it there, `?7*6` printed
+  nothing and BASIC dropped back to `READY.` By CHRGET's code, every
+  character below `:` reaches that `BRK`, including digits, spaces and the
+  zero that ends each line. Restore `$80-$87` before returning to BASIC,
+  either by saving and restoring it around your calls or by recopying it
+  from ROM `$E3AF-$E3B6`.
+
+API.md §3 has the census, the remedy code and how to relocate the slots.
 
 ## Size and speed
 
@@ -146,8 +162,8 @@ pass it. The constant-time argument is the source review above; the gate
 catches a regression. It has been watched catching one: with
 c64-nist-curves' data-dependent `bcc` put back into `bit_rotr1`, it failed
 all 12 non-zero SHA-384/512 lengths. With a similar `bcc` in SHA-256's
-rotate, it failed all 6 non-zero lengths and `sha256_compress`. Two random
-messages alone would have missed some of these: at 111 bytes, the all-`$FF`
+rotate, it failed all 6 non-zero lengths and `sha256_compress`. Timing only
+two messages could have missed some of these: at 111 bytes, the all-`$FF`
 message and one random message took identical cycles under the mutation. A
 zero-length message reads no message byte, so L=0 makes no independence
 claim and is timed once.
@@ -201,8 +217,11 @@ always printed. After each `update` the suite also checks that `sha2_len`
 is 0 and that `sha2_src` advanced by exactly the length.
 
 The red/green records (mutations and verbatim failure text) are
-[docs/redgreen-phase1a.md](docs/redgreen-phase1a.md) (SHA-384/512) and
-[docs/redgreen-phase1b.md](docs/redgreen-phase1b.md) (SHA-256).
+[docs/redgreen-phase1a.md](docs/redgreen-phase1a.md) (SHA-384/512),
+[docs/redgreen-phase1b.md](docs/redgreen-phase1b.md) (SHA-256), and
+[docs/redgreen-1a-review-fixes.md](docs/redgreen-1a-review-fixes.md) and
+[docs/redgreen-final-review.md](docs/redgreen-final-review.md) (fixes from the
+two adversarial reviews).
 
 ## License
 

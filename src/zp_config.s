@@ -35,14 +35,31 @@
 ;
 ; Together the siblings cover $02-$7F completely and $FB-$FF; the KERNAL owns
 ; $90-$FA. The only zero page clear of all of them is $80-$8F, which belongs
-; to BASIC: $80-$8A is the tail of CHRGET (copied to $73-$8A at BASIC cold
-; start) and $8B-$8F is the RND seed. So the defaults are $80-$87, and they
-; carry one condition: BASIC must not run while a hash is in progress, and a
-; program that returns to BASIC must expect CHRGET to be damaged. The fleet
-; already imposes that: the $40-$7F claims above overwrite CHRGET's $73-$7F.
+; to BASIC: $80-$8A is the tail of CHRGET and $8B-$8F is the RND seed (BASIC
+; cold start copies both from ROM $E3A2-$E3BE to $73-$8F). So the defaults are $80-$87, and they
+; carry a condition: BASIC must not run while a hash is in progress, AND
+; RETURNING TO BASIC AFTER A HASH BREAKS BASIC unless $80-$87 is restored.
+; After any update sha2_len is 0, so $82 (CHRGET's BEQ opcode) holds $00 =
+; BRK. Measured in VICE: after a hash and a BASIC warm start, `?7*6` printed
+; nothing; the BRK cleared the screen and dropped back to READY. By CHRGET's
+; code (not run line by line), every character below ':' reaches the BRK:
+; digits, space, most punctuation, and the zero ending each line. Remedy,
+; before returning to BASIC (both verified in VICE, `?7*6` -> 42):
+;   * save $80-$87 before the first library call and restore it after, or
+;   * recopy it from ROM: $80-$87 = $E3AF-$E3B6 (BASIC's CHRGET source is
+;     $E3A2-$E3BE -> $73-$8F; checked against RAM at boot in VICE), with the
+;     standard memory map ($01 = $37):
+;         ldx #7
+;     :   lda $e3af,x
+;         sta $80,x
+;         dex
+;         bpl :-
+; The fleet's $40-$7F claims overwrite CHRGET's $73-$7F, so any program that
+; links those siblings has the same problem with BASIC already.
 ; The earlier default ($50-$57, chosen against an incomplete census) sat
-; inside every $40-$7F claim: an update between chacha20_block and its XOR
-; corrupted the keystream.
+; inside every $40-$7F claim, so a hash run while, say, ChaCha's working
+; block was live at $40-$7F would have overwritten it (a consequence of the
+; overlap, not an observed failure).
 ;
 ; A sibling no longer claiming its range, or a new sibling, is not detected
 ; by anything here. `make check-footprint` re-checks THESE defaults against

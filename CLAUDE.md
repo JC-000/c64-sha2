@@ -90,9 +90,21 @@ or `tools/bench_sha256.py` before and after, in one session, and reruns
   `tools/measure_footprint.py` (`SIBLING_ZP`); `make check-footprint` fails
   a default that lands in a recorded claim or in the example cfg's consumer
   ZP area.
-- **The compact profile is a make-target property.** `SHA2_COMPACT` without
-  `SHA2_COMPACT_TARGET` (set only by `VDEFS_sha512-compact`) is a build
-  error in `zp_config.s`, `lib_manifest.s` and `precalc_manifest.s`.
+- **Variant switches are make-target properties.** The Makefile refuses
+  any `SHA2_*` name in `CONTRACT_DEFINES` / `CONTRACT_ZP_DEFINES`, in any
+  spelling, so a new `SHA2_*` switch is covered without editing the check.
+  Name a new internal switch `SHA2_*`, or it falls outside the check. As a
+  second layer, `SHA2_COMPACT` without `SHA2_COMPACT_TARGET` (set only by
+  `VDEFS_sha512-compact`) is a build error in `zp_config.s`,
+  `lib_manifest.s` and `precalc_manifest.s`.
+- **The footprint population comes from the Makefile** (`make
+  print-variants`). A new variant is checked without editing the tool. A
+  new algorithm member must be added to `ALG_OF_MEMBER` in
+  `tools/measure_footprint.py`, or the check fails on it. Any unknown `.a`
+  in the lib dir fails.
+- **The ZP claim is what the code imports.** The zeropage exports of
+  `zp_config.o` must equal the union of the other members' zeropage
+  imports, per archive.
 - **Tools take `--build-dir`.** Every Makefile recipe that runs a tool
   passes `$(BUILD_DIR)`. A new tool that reads the build must do the same,
   or `BUILD_DIR=x` runs examine a stale `./build`.

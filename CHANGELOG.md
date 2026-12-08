@@ -98,3 +98,25 @@ Red/green records: `docs/redgreen-1a-review-fixes.md`.
 - Documented: the per-update fixed cost (SHA-384/512 3,885 cycles, SHA-256
   334), that a final twice is undefined, that `sha2_src` wraps, and that
   `make -q` never reports up to date.
+
+### Fixed (final review)
+Red/green records: `docs/redgreen-final-review.md`.
+- **The Makefile refuses any `SHA2_*` name in `CONTRACT_DEFINES` /
+  `CONTRACT_ZP_DEFINES`.** Before this,
+  `make lib-sha256 CONTRACT_DEFINES='-D SHA2_WITH_SHA512=1'` shipped
+  `sha2-sha256.a` with the SHA-512 ZP slots, the SHA-512 manifest and the
+  sha384 precalc rows. The `SHA2_COMPACT` guard had covered one name only.
+- **`make check-footprint` checks the ZP claim against the code.** It now
+  requires `zp_config`'s slots to equal the union of the members' zeropage
+  imports. Before, it compared the manifest with `zp_config`, and both come
+  from the same switches, so an over-claim in both passed.
+- **`make check-footprint` takes its population from the Makefile**
+  (new `make print-variants`). It fails on an archive in the lib dir that
+  no variant builds. Before, the four archives were hard-coded, so a fifth
+  variant or a stray `.a` went unchecked.
+- Documented: returning to BASIC after a hash breaks BASIC, because the
+  hash leaves a `BRK` in CHRGET at `$82`. The remedy is to save and restore
+  `$80-$87`, or recopy them from ROM `$E3AF-$E3B6`; both were verified in
+  VICE. Also documented: the example cfg's ZP area assumes a single-library
+  program, and a final does not reset the block count, so a compress after
+  a final is undefined.

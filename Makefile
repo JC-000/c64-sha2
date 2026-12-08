@@ -39,6 +39,20 @@ LIB_DIR   := $(BUILD_DIR)/lib
 CONTRACT_DEFINES    ?=
 CONTRACT_ZP_DEFINES ?=
 
+# The library's own build switches (every SHA2_* name: SHA2_WITH_SHA512,
+# SHA2_WITH_SHA256, SHA2_COMPACT, SHA2_COMPACT_TARGET, ...) select the archive
+# variant, and each variant's switch set is fixed by its make target. Passed
+# through CONTRACT_* they reach every TU of whatever target is built and ship
+# a mislabelled archive (e.g. lib-sha256 with the SHA-512 ZP slots and
+# manifest), so any SHA2_* name in either variable is refused here, whatever
+# its spelling: -D NAME, -DNAME, -D NAME=v, --asm-define NAME=v. Lowercase
+# sha2_* ZP slot names are the consumer knobs and are not affected.
+CONTRACT_SYMS := $(subst =, ,$(patsubst -D%,%,$(CONTRACT_DEFINES) $(CONTRACT_ZP_DEFINES)))
+CONTRACT_BAD  := $(sort $(filter SHA2_%,$(CONTRACT_SYMS)))
+ifneq ($(CONTRACT_BAD),)
+$(error CONTRACT_DEFINES/CONTRACT_ZP_DEFINES must not set the library's own switches ($(CONTRACT_BAD)): the variant is chosen by the target (make lib, lib-sha512, lib-sha512-compact, lib-sha256))
+endif
+
 ASFLAGS := --cpu 6502 -g -I $(SRC_DIR)
 
 # -----------------------------------------------------------------------------
@@ -82,7 +96,7 @@ FLAGS_TEXT  := CONTRACT_DEFINES=$(CONTRACT_DEFINES) CONTRACT_ZP_DEFINES=$(CONTRA
 
 .PHONY: all lib lib-sha512 lib-sha512-compact lib-sha256 test-prgs test \
         test-fast test-compact test-sha256 bench check-footprint \
-        check-consts clean FORCE
+        check-consts print-variants clean FORCE
 
 .DEFAULT_GOAL := all
 
@@ -177,6 +191,12 @@ bench: test-prgs
 # must reach build/lib before it is measured.
 check-footprint: $(ARCHIVES) $(SHIPPED)
 	$(PYTHON) $(TOOLS_DIR)/measure_footprint.py --check --build-dir $(BUILD_DIR)
+
+# One line per archive variant: "<archive file> <member> <member> ...".
+# tools/measure_footprint.py takes its population from this, so a variant
+# added here is checked without editing the tool.
+print-variants:
+	@$(foreach v,$(VARIANTS),echo '$(notdir $(ARCHIVE_$(v))) $(MEMBERS_$(v))';)
 
 # src/sha256_consts.inc is generated; this fails if it was hand-edited.
 check-consts:

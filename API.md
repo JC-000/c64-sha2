@@ -25,8 +25,12 @@ same in `sha2.a` and `sha2-sha256.a`; it has one profile.
 * **The input pointer wraps.** `sha2_src` is advanced as a 16-bit pointer,
   so input that runs past `$FFFF` continues at `$0000`. Keep
   `sha2_src + sha2_len` at or below `$10000`.
-* **The default ZP slots are BASIC's** (§3): BASIC must not run during a
-  hash.
+* **Compress after final.** A final does not reset the block-buffer count,
+  so `sha256_compress` (or an update) after a final and before an init is
+  undefined. Call an init first.
+* **The default ZP slots are BASIC's** (§3). BASIC must not run during a
+  hash, and **returning to BASIC after a hash breaks it** unless you
+  restore `$80-$87` first (§3).
 * **Per-call cost** (exact cycles under VICE at 1 MHz, call overhead
   subtracted, measured by the benches):
 
@@ -188,9 +192,37 @@ c64-polyval, c64-mlkem, c64-nist-curves, c64-aes256-ecdsa; commits and
 ranges in `src/zp_config.s`) found `$02-$7F` and `$FB-$FF` fully claimed,
 and the KERNAL owns `$90-$FA`. `$80-$8F` is the only range left. It belongs
 to BASIC: `$80-$8A` is the tail of CHRGET and `$8B-$8F` is the RND seed. So
-**BASIC must not run during a hash**, and a program that returns to BASIC
-afterwards must expect CHRGET to be damaged. The sibling `$40-$7F` claims
-already damage CHRGET at `$73-$7F`, so the fleet imposes this anyway.
+**BASIC must not run during a hash.**
+
+**Returning to BASIC afterwards breaks it, unless you restore `$80-$87`.**
+After any update `sha2_len` is 0, so `$82`, the opcode byte of CHRGET's
+`BEQ`, holds `$00`, which is `BRK`. This was measured in VICE: after a
+SHA-256 hash `$80-$83` read `49 0d 00 00`. After a BASIC warm start,
+`?7*6` printed nothing; the `BRK` cleared the screen and dropped back to
+`READY.` Only that one statement was run. By CHRGET's code, though, every
+character below `:` reaches the `BRK`: digits, spaces, most punctuation and
+the zero that ends each line. So BASIC should not be expected to run any
+line.
+Two remedies; with each in place, `?7*6` printed 42:
+
+* save `$80-$87` before the first library call and restore it before
+  returning; or
+* recopy it from BASIC's ROM copy. Cold start copies CHRGET and the RND
+  seed from `$E3A2-$E3BE` to `$73-$8F` (checked against RAM at boot), so
+  `$80-$87` comes from `$E3AF-$E3B6`. With the standard memory map
+  (`$01` = `$37`):
+
+  ```asm
+          ldx #7
+  @r:     lda $e3af,x
+          sta $80,x
+          dex
+          bpl @r
+  ```
+
+The sibling `$40-$7F` claims overwrite CHRGET at `$73-$7F`, so a program
+that links those libraries has the same problem with BASIC already.
+
 `make check-footprint` re-checks the defaults against the recorded census and
 against the consumer ZP area in the shipped example cfg. It cannot notice a
 sibling that has moved; re-take the census when the fleet changes.
@@ -208,12 +240,28 @@ and that no two slots overlap. Other library defines (none are consumer
 knobs in phase 1) go through `CONTRACT_DEFINES`. `CONTRACT_ZP_DEFINES`
 reaches `zp_config.s` only (§6.2).
 
-**The profile is not a define.** `SHA2_COMPACT` selects the compact profile
-only through `make lib-sha512-compact`. Passed any other way, for example
-`make lib CONTRACT_DEFINES='-D SHA2_COMPACT=1'`, it fails the build with
-`SHA2_COMPACT is not a consumer define: build the compact profile with
-make lib-sha512-compact`. Before that guard existed, such a build shipped the
-fast code with the compact ZP set and manifest.
+**The library's own switches are not consumer defines.** The variant
+switches are `SHA2_WITH_SHA512`, `SHA2_WITH_SHA256`, `SHA2_COMPACT` and
+`SHA2_COMPACT_TARGET`, and any other `SHA2_*` name counts too. Each make
+target fixes its own switch set. If any `SHA2_*` name appears in
+`CONTRACT_DEFINES` or `CONTRACT_ZP_DEFINES`, in any spelling (`-D NAME`,
+`-DNAME`, `--asm-define NAME=v`), make stops before building:
+
+```
+Makefile:53: *** CONTRACT_DEFINES/CONTRACT_ZP_DEFINES must not set the library's own switches (SHA2_WITH_SHA512): the variant is chosen by the target (make lib, lib-sha512, lib-sha512-compact, lib-sha256).  Stop.
+```
+
+Before that check, `make lib-sha256 CONTRACT_DEFINES='-D SHA2_WITH_SHA512=1'`
+shipped `sha2-sha256.a` with the SHA-512 ZP slots, manifest and precalc
+rows. The lowercase `sha2_*` slot names are the consumer knobs and are not
+affected.
+
+As a second layer, `zp_config.s`, `lib_manifest.s` and
+`precalc_manifest.s` reject `SHA2_COMPACT` without `SHA2_COMPACT_TARGET`.
+These guards defend against accidents, not against deliberate bypass.
+Overriding the Makefile's internal variables (`VDEFS_*`, `ASFLAGS`) or
+defining `SHA2_COMPACT_TARGET` yourself on a direct `ca65` call gets around
+both, by design.
 
 ## 4. Segments and placement (§4)
 
@@ -282,7 +330,14 @@ All of these are exported `: abs`, so imports need no address-size override.
 * **ZP prefix not registered.** `sha2_` is this library's own §6.1 shortname
   prefix, but it has **not yet been entered in the upstream §2 ZP prefix
   registry**.
-* **BASIC zero page.** The default slots are in BASIC's `$80-$87` (see §3).
+* **BASIC zero page.** The default slots are in BASIC's `$80-$87`, and
+  returning to BASIC after a hash breaks it unless they are restored (see
+  §3 for the remedy).
+* **The example cfg is for a single-library program.** Its consumer ZP area,
+  `$02-$7F`, assumes nothing else in the program claims zero page. A
+  multi-library program (c64-https, for example) must not copy that area as
+  it is: it has to carve its ZEROPAGE area around every linked library's
+  slots.
 * **`make -q` never reports up to date.** The consumer-define stamp
   (`build/.contract_flags`) is refreshed through a `FORCE` prerequisite, so
   `make -q` always answers "stale". A real `make` still rebuilds only what
