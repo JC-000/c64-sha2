@@ -6,6 +6,10 @@ whenever an entry point's behaviour or the exported surface changes.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-08
+
+Build and documentation fixes. The library code and ABI are unchanged.
+
 ### Changed
 - The `sha2_` zero-page prefix is registered to this library in
   c64-lib-contract v1.3.1 (§2). API.md §6 no longer lists it as missing.

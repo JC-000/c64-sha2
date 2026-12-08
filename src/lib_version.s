@@ -30,7 +30,7 @@
 
 LIB_SHA2_VERSION_MAJOR = 0
 LIB_SHA2_VERSION_MINOR = 1
-LIB_SHA2_VERSION_PATCH = 0
+LIB_SHA2_VERSION_PATCH = 1
 LIB_SHA2_ABI_VERSION   = 1
 
 ; `: abs` is required (§1): the values fit in a byte, so ca65 would otherwise

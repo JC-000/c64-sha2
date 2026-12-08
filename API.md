@@ -1,4 +1,4 @@
-# c64-sha2 API (v0.1.0, ABI 1)
+# c64-sha2 API (v0.1.1, ABI 1)
 
 Every routine clobbers A, X, Y and the flags, and none of them is re-entrant:
 do not call into the library from an IRQ while another call is running.
