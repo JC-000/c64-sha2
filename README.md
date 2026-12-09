@@ -190,7 +190,7 @@ make test HARNESS_PYTHON=$PY                 # all three suites (C64_SKIP_BUILD=
 The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
 `hashlib` when each suite starts.
 
-**SHA-256** has 76 cases:
+**SHA-256** has 140 cases:
 
 * the same groups as SHA-512 below, with boundary lengths
   {0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 255, 256};
@@ -203,13 +203,18 @@ The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
   * init + compress ×2 + final against `hashlib`;
   * HMAC-SHA256 built on `compress` against `hmac.new`;
   * the misuse case, which must return C=1 and change nothing;
-* a `ctx` group (35 cases): the stream state is copied out of and back into
-  `sha256_ctx` (`SHA256_CTX_SIZE` bytes, both taken from the build's labels),
-  with the block and every other byte of the library's BSS overwritten with
-  `$A5` before each restore. Digest-so-far at 13 prefix lengths (buffered-byte
-  counts 0, 1, 55, 56, 63 and more), the same with a complete unrelated hash
-  between save and restore, HMAC-SHA256 between save and restore against
-  `hmac.new`, and the `sha256_compress` refusal following the restored state.
+* a `ctx` group (99 cases): the stream state is copied out of and back into
+  `sha256_ctx` (`SHA256_CTX_SIZE` bytes, both taken from the build's labels).
+  Each of three case kinds runs under each of three fill values (`$00`, `$FF`
+  and `$A5`), 32 x 3 = 96 cases: digest-so-far at 13 prefix lengths
+  (buffered-byte counts 0, 1, 55, 56, 63 and more), the same with a complete
+  unrelated hash between save and restore (13), and HMAC-SHA256 between save
+  and restore against `hmac.new` (6). Before each restore the ctx block is
+  overwritten with the fill value, and so is every other byte of the
+  `LIB_SHA2_SHA256_BSS` segment outside the block; state kept in any other
+  segment is not covered. The remaining three cases fill nothing: one layout
+  case (the block tiles the four stream fields exactly) and two cases that
+  the `sha256_compress` refusal follows the restored state.
 
 **SHA-384/512** coverage per algorithm and profile is 29 cases:
 
