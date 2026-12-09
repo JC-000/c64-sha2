@@ -1,4 +1,4 @@
-# c64-sha2 API (v0.1.1, ABI 1)
+# c64-sha2 API (v0.1.1, ABI 2)
 
 Every routine clobbers A, X, Y and the flags, and none of them is re-entrant:
 do not call into the library from an IRQ while another call is running.
@@ -196,9 +196,14 @@ What is *not* in the block, and so needs no saving: `sha2_src` / `sha2_len`
 (set them before every update, as always), `sha256_digest` (output only: a
 restore does not touch it, so a digest you have not yet copied away survives),
 and the workspace and round scratch inside the library, which are dead
-between calls. `tools/test_sha256.py` group `ctx` overwrites every byte of the
-library's BSS outside the block with `$A5` between calls to hold the library
-to that.
+between calls. `tools/test_sha256.py` group `ctx` holds the library to that
+for the `LIB_SHA2_SHA256_BSS` segment only: each digest-so-far, interleave
+and HMAC case runs three times, once per fill value (`$00`, `$FF`, `$A5`).
+It overwrites every byte of that segment outside the block with the value
+after the save and before the restore (digest-so-far also does so after the
+`final`, after the restore and after the resumed update), and fills the block
+itself with the value just before each restore. State kept in any other
+segment is not covered.
 
 **Rules.**
 
@@ -263,7 +268,10 @@ digest of everything absorbed so far:
 ```
 
 **HMAC between updates of a stream.** Build the HMAC as in §2; it starts
-with `sha256_init`, so it overwrites the whole block:
+with `sha256_init`, which sets only the chaining value, the bit counter and
+the buffered-byte count; the block buffer is overwritten later, by your key
+block and by `compress` and `final`. The recipe is correct because the
+restore copies the whole saved block back, buffer included:
 
 ```asm
         jsr ctx_save
@@ -393,7 +401,7 @@ All of these are exported `: abs`, so imports need no address-size override.
 | Equate | sha2.a | sha2-sha512.a | sha2-sha512-compact.a | sha2-sha256.a |
 |---|---:|---:|---:|---:|
 | `LIB_SHA2_VERSION_MAJOR` / `_MINOR` / `_PATCH` | 0 / 1 / 0 | 0 / 1 / 0 | 0 / 1 / 0 | 0 / 1 / 0 |
-| `LIB_SHA2_ABI_VERSION` | 1 | 1 | 1 | 1 |
+| `LIB_SHA2_ABI_VERSION` | 2 | 2 | 2 | 2 |
 | `LIB_SHA2_ZP_USAGE_BYTES` | 8 | 8 | 6 | 4 |
 | `LIB_SHA2_RESIDENT_BYTES` | 10,240 (measured 10,100) | 8,960 (measured 8,888) | 1,792 (measured 1,569) | 1,280 (measured 1,212) |
 | `LIB_SHA2_REU_BANKS_USED` | 0 | 0 | 0 | 0 |

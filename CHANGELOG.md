@@ -17,13 +17,18 @@ whenever an entry point's behaviour or the exported surface changes.
   updates, and an HMAC run between two updates, with no new code: resident
   bytes and cycles are unchanged (code 912 B, 325,824 cycles per
   `sha256_compress`, 329,046 per block via update, before and after). The
+  cycle figures were measured in the test PRG's link, where the workspace
+  window sits inside one page. The window grew from 104 to 145 B, so a
+  consumer link that places it across a page boundary pays different
+  (data-independent) page-crossing cycles; that was not measured. The
   field order inside is private. The saved copy is message-derived state and
   the caller must clear it. API.md §2.1; `tools/test_sha256.py` group `ctx`;
   red/green record in `docs/redgreen-issue1-ctx.md`.
   Moving the block changed the address of `sha256_block` and the layout of
   the library's BSS (size unchanged, 183 B); no exported name was removed or
-  renamed, and `LIB_SHA2_ABI_VERSION` stays 1 (see that file for the reading
-  of the counter rule this rests on).
+  renamed. `LIB_SHA2_ABI_VERSION` moves 1 to 2: the exported surface gained
+  two names, and this changelog's header says the counter moves whenever the
+  surface changes (`docs/redgreen-issue1-ctx.md` section 7 has the history).
 - SHA-384/512 have no equivalent.
 
 ### Documentation

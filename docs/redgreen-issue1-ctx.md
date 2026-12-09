@@ -253,7 +253,18 @@ check-flags` (make 3.81 only, the macOS make; 4.x not run) all passed, and
 
 ## 7. The ABI counter
 
-`LIB_SHA2_ABI_VERSION` was left at 1. The texts that bear on it:
+**Outcome: `LIB_SHA2_ABI_VERSION` moves 1 to 2.** It was first left at 1 (the
+reading below) and then bumped on review. The review's supervisor decision:
+the `CHANGELOG.md` header says the counter moves whenever the exported surface
+changes, this change adds two exports, and a consumer's
+`.assert LIB_SHA2_ABI_VERSION = N` is the only way it learns that the surface
+it was written against is not the one it is linking. The `lib_version.s`
+reason line and every doc that states the value were updated in the fix
+commit; `VERSION`, the `VERSION_*` equates and the release notes were not. The
+original reasoning follows, kept because the two wordings it compares still
+disagree.
+
+The texts that bear on it:
 
 * `src/lib_version.s`: "ABI_VERSION is a generation counter for the exported
   surface ... Bump it in the commit that causes a break".
@@ -269,5 +280,82 @@ convention, and moves the address of `sha256_block` (a link-resolved name)
 without changing what was documented about it. Under `lib_version.s` and SPEC
 that is not a break. The CHANGELOG sentence read literally ("the exported
 surface changes") would count an added export. The two wordings disagree, so
-the counter was not bumped and the disagreement is for the maintainer to
-settle. The issue also expected a bump "if state is rearranged".
+the counter was first not bumped and the disagreement was left for the
+maintainer to settle; it was settled in favour of the bump. The issue also
+expected a bump "if state is rearranged".
+
+## 8. Review fix round (G1, G2, D1 to D4, N1)
+
+### G1: the poison was one value, so "dead" was proved for $A5 only
+
+A stale state byte equal to the poison value survives a fill with it. Test
+group `ctx` now runs every digest-so-far, interleave and HMAC case under each
+of `$00`, `$FF` and `$A5` (`POISON_VALUES` in `tools/sha2_vice.py`; the case
+name carries `poison=$XX`). The layout case and the two refusal cases poison
+nothing and run once.
+
+Mutant (profile `sha256`, `sha2-sha256.a`; `src/sha256.s` copied to
+`scratch/fix1/sha256.s.orig` first, restored with `cp`, `cmp` clean): a
+one-byte `open_flag` in `LIB_SHA2_SHA256_BSS` after `sha256_digest`, i.e.
+outside the ctx block. `sha256_init` sets it to 1, `sha256_final` clears it,
+`sha256_update` returns at once when it is 0. Labels confirm it was built
+(`al C:1214 .open_flag`). It is a real stream-state byte outside the block: a
+save/restore across a `final` loses it.
+
+* (a) OLD group (the `c44363a` test, single poison `$A5`), the mutant
+  survives completely: `[sha256] ctx 35/35 passed`, `Profile sha256: 76/76
+  passed, 0 failed (seed 15666621534693703332)`. The `$A5` fill leaves the
+  flag non-zero, which is exactly "open", so the fill hid the dead byte.
+* (b) NEW group, same mutant: `[sha256] ctx 71/99 passed`, `Profile sha256:
+  112/140 passed, 28 failed (seed 1187510227002168044)`. All 28 failures are
+  `poison=$00` cases and every one with a non-empty resumed update (the
+  `$00` fill clears the flag, so the post-restore `update` returns at once),
+  for example
+  ```
+  FAIL ctx digest-so-far prefix=0 (blen=0) poison=$00: update post-condition: sha2_src=$0D56 (want $0D95), sha2_len=63 (want 0)
+  FAIL ctx interleave prefix=56 poison=$00: update post-condition: sha2_src=$0D56 (want $0E1E), sha2_len=200 (want 0)
+  FAIL ctx hmac-interleave prefix=55 data=55 poison=$00: update post-condition: sha2_src=$0D56 (want $0DBA), sha2_len=100 (want 0)
+  ```
+  13 digest-so-far, 11 interleave and 4 hmac cases (those with `rest` empty
+  never call the resumed `update`, so they pass). Every `$FF` and `$A5` case
+  passes on the mutant, as predicted (both leave the flag non-zero).
+  Red for the right reason: the failure is the update refusing, i.e. the dead
+  byte was live. The driver's update post-condition reports it before any
+  digest comparison.
+
+Unmutated tree, fix-round run: `[sha256] ctx 99/99 passed`, `Profile sha256:
+140/140 passed, 0 failed (seed 5353679579281503936)`. `make`, `make
+check-footprint` (sha256 code still 912 B, `OK: 4 archives checked`), `make
+check-consts` and `make check-flags` passed under make 3.81, and `gmake
+check-flags` (GNU Make 4.4.1) passed too. The fast and compact SHA-512 suites
+and the benches were not rerun: no SHA-512 file changed.
+
+### G2
+
+The `segment_range` docstring in `tools/sha2_vice.py` claimed an out-of-block
+state byte "cannot hide from a poisoning test". It now says that holds inside
+`LIB_SHA2_SHA256_BSS` only.
+
+### D1 to D4
+
+D1 and D2 are API.md section 2.1 wording (the HMAC recipe no longer says init
+overwrites the block; the test description names the cases, points and values).
+D3: README.md "one 104-byte workspace" now reads 145 B (40 B scratch plus the
+105 B ctx); no other live reference to the old size remains (this file's own
+history lines excepted). D4: CHANGELOG `[Unreleased]` carries the page-crossing
+caveat of section 6.
+
+### N1: `V_OFF` was unasserted
+
+`voff` returns a bare 0..31 offset and ignores `V_OFF`, so `V_OFF` other than 0
+would silently address the wrong bytes. Added beside the other layout asserts:
+`.assert V_OFF = 0, error, "voff returns a bare 0..31 offset and ignores
+V_OFF: V must sit at ws+0"`. Control (unmutated) `ca65` assembles with exit
+0. Mutant `V_OFF = 8` (source copied to `scratch/fix1/sha256.s.new`, restored
+with `cp`, `cmp` clean; assembly only, no VICE):
+```
+src/sha256.s(662): Error: voff returns a bare 0..31 offset and ignores V_OFF: V must sit at ws+0
+```
+Only that assert fired. The interleave test docstring no longer says the
+unrelated hash overwrites every ctx field; what guarantees it is the ctx
+poison before the restore.

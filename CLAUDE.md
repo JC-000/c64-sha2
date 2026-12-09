@@ -139,6 +139,11 @@ or `tools/bench_sha256.py` before and after, in one session, and reruns
   layout and are written as label differences so ca65 folds them at
   assembly time; the `a = b + n` form is deferred to the first ld65 link.
   Field order is private, so API.md and tests must not promise one.
+- **Nothing pins `LIB_SHA2_ABI_VERSION` against the exported surface.** A
+  forgotten bump passes every gate and rests on review. Bump it in the commit
+  that adds, removes or changes an export, with a `; k -> k+1 (issue #N)
+  <reason>` line in `src/lib_version.s`, and update the documented value in
+  API.md, `cfg/sha2-example.cfg` and the header example.
 - **`sha256_compress` counts its block in the length and refuses (C=1)
   with a partial block buffered.** HMAC depends on both properties. The
   `compress` group of `tools/test_sha256.py` pins them.

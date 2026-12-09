@@ -143,8 +143,8 @@ and links it into the same bench PRG skeleton (`test/test_main.s`,
   `sha256_compress` alone, which is the byte-by-byte copy into the block
   buffer.
 * **What it costs.** The structure follows the compact SHA-512 profile
-  (`src/sha512_compact.s`): one 104-byte workspace, and the a..h shift done
-  as a pointer move. Each sigma is built from three chained rotations driven
+  (`src/sha512_compact.s`): one 145-byte workspace window (40 B of scratch
+  followed by the 105 B ctx block), and the a..h shift done as a pointer move. Each sigma is built from three chained rotations driven
   by a 12-byte descriptor table. The ~1% speed cost buys a smaller and
   branch-free implementation.
 

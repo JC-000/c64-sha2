@@ -77,8 +77,9 @@ def prg_paths(profile, build_dir):
 def segment_range(profile, build_dir, segment):
     """(start, size) of a segment in the test PRG's ld65 map. The tools that
     need the extent of a library's BSS take it from the link, not from a
-    label list, so a state byte placed outside the documented block cannot
-    hide from a poisoning test."""
+    label list, so a state byte placed outside the documented block but inside
+    this segment cannot hide from a poisoning test. State in any other
+    segment (code, rodata, another BSS) is not poisoned and is not covered."""
     path = os.path.join(resolve_build_dir(build_dir),
                         f"sha2-test-{profile}.map")
     on = False
@@ -220,7 +221,12 @@ class Sha2Driver:
     # Done the way a consumer does it: copy SHA256_CTX_SIZE bytes out of
     # sha256_ctx, and later copy them back, between API calls. Address and
     # size come from the build's labels, never from constants here.
+    # The poison byte is an attribute so one case can run under several
+    # values: a stale byte that happens to equal a single poison value would
+    # pass under it (a leftover $00 survives a $00 fill), so the ctx group
+    # runs every poisoning case under complementary values.
     POISON = 0xA5
+    POISON_VALUES = (0x00, 0xFF, 0xA5)
 
     def ctx_extent(self):
         return self.l["sha256_ctx"], self.l["SHA256_CTX_SIZE"]
@@ -236,7 +242,7 @@ class Sha2Driver:
 
     def poison_ctx(self):
         base, size = self.ctx_extent()
-        write_bytes(self.t, base, bytes([self.POISON]) * size)
+        write_bytes(self.t, base, bytes([self.POISON]) * size)  # current value
 
     def poison_outside(self):
         """Fill every byte of LIB_SHA2_SHA256_BSS that is NOT in the ctx block

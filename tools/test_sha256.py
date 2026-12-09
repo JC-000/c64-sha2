@@ -36,8 +36,9 @@ Groups:
   ctx        save / restore of a stream in progress (API.md §2.1). The state
              is copied out of and back into sha256_ctx, SHA256_CTX_SIZE bytes,
              address and size taken from the build's labels. The ctx and every
-             byte of LIB_SHA2_SHA256_BSS outside it are poisoned ($A5) before
-             each restore; the oracle is hashlib / hmac:
+             byte of LIB_SHA2_SHA256_BSS outside it are poisoned before each
+             restore, every poisoning case under each of $00, $FF and $A5;
+             the oracle is hashlib / hmac:
                layout   the block tiles exactly h, total_bits, blen, block
                digest   update(prefix), save, final == sha(prefix), restore,
                         update(rest), final == sha(prefix+rest); prefix
@@ -293,7 +294,8 @@ class Suite:
         between the save and the first final, and again before the second
         stream continues: they are dead between calls."""
         d = self.drv
-        name = f"ctx digest-so-far prefix={n} (blen={n % 64})"
+        name = (f"ctx digest-so-far prefix={n} (blen={n % 64}) "
+                f"poison=${self.drv.POISON:02X}")
         prefix = self.rand(n)
         rest = self.rand(self.rng.choice([0, 1, 9, 63, 64, 100, 200]))
         try:
@@ -326,10 +328,11 @@ class Suite:
 
     def ctx_interleave(self, n):
         """update(prefix); save; a complete unrelated hash (different length
-        and different blen, so every ctx field is overwritten); poison; restore;
-        update(rest); final."""
+        and different blen); poison the ctx and everything outside it;
+        restore; update(rest); final. The ctx poison before the restore, not
+        the unrelated hash, is what guarantees every ctx field is overwritten."""
         d = self.drv
-        name = f"ctx interleave prefix={n}"
+        name = f"ctx interleave prefix={n} poison=${self.drv.POISON:02X}"
         prefix = self.rand(n)
         rest = self.rand(self.rng.choice([0, 1, 9, 63, 64, 100, 200]))
         olen = n
@@ -365,7 +368,8 @@ class Suite:
         K^ipad / K^opad); restore; update(rest); final. Both the MAC and the
         resumed stream are checked."""
         d = self.drv
-        name = f"ctx hmac-interleave prefix={n} data={dlen}"
+        name = (f"ctx hmac-interleave prefix={n} data={dlen} "
+                f"poison=${self.drv.POISON:02X}")
         prefix, data = self.rand(n), self.rand(dlen)
         rest = self.rand(self.rng.choice([0, 1, 63, 100]))
         key = self.rand(32)
@@ -457,13 +461,22 @@ class Suite:
         self.ctx_layout()
         lens = [0, 1, 55, 56, 63, 64, 65, 119, 120, 128]
         lens += [self.rng.randint(2, 1000) for _ in range(3)]
-        for n in lens:
-            self.ctx_digest_so_far(n)
-        for n in lens:
-            self.ctx_interleave(n)
-        for n, dlen in ((0, 0), (1, 32), (55, 55), (64, 97), (100, 32),
-                        (self.rng.randint(1, 300), self.rng.choice([0, 32]))):
-            self.ctx_hmac(n, dlen)
+        hmacs = ((0, 0), (1, 32), (55, 55), (64, 97), (100, 32),
+                 (self.rng.randint(1, 300), self.rng.choice([0, 32])))
+        # Every poisoning case runs under each value in POISON_VALUES ($00,
+        # $FF, $A5): a stale state byte that equals one value survives a fill
+        # with it, so one value proves "dead" for that value only.
+        try:
+            for pv in self.drv.POISON_VALUES:
+                self.drv.POISON = pv
+                for n in lens:
+                    self.ctx_digest_so_far(n)
+                for n in lens:
+                    self.ctx_interleave(n)
+                for n, dlen in hmacs:
+                    self.ctx_hmac(n, dlen)
+        finally:
+            self.drv.POISON = type(self.drv).POISON
         self.ctx_compress_follows_restore()
 
     def compress(self):

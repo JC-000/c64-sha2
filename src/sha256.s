@@ -659,6 +659,7 @@ sig_desc:
 sha256_k_table_end:     ; tools/measure_footprint.py measures the §8.4 row
 
 .assert sha256_ctx_end - ws <= 256, error, "SHA-256 workspace window must fit an 8-bit index"
+.assert V_OFF = 0, error, "voff returns a bare 0..31 offset and ignores V_OFF: V must sit at ws+0"
 .assert S_OFF + 4 = SCR_SIZE, error, "workspace layout changed: recheck offsets"
 .assert R_OFF + 4 = S_OFF, error, "add_bits uses R:S as one 8-byte addend"
 
