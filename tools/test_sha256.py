@@ -33,6 +33,19 @@ Groups:
                         same for K^opad) == hmac.new(key, data, sha256)
                misuse   compress with a partial block buffered must return
                         C=1 and leave the chaining value and length alone
+  ctx        save / restore of a stream in progress (API.md §2.1). The state
+             is copied out of and back into sha256_ctx, SHA256_CTX_SIZE bytes,
+             address and size taken from the build's labels. The ctx and every
+             byte of LIB_SHA2_SHA256_BSS outside it are poisoned ($A5) before
+             each restore; the oracle is hashlib / hmac:
+               layout   the block tiles exactly h, total_bits, blen, block
+               digest   update(prefix), save, final == sha(prefix), restore,
+                        update(rest), final == sha(prefix+rest); prefix
+                        lengths put blen at 0,1,55,56,63 (and 64..128)
+               interleave   save, a complete unrelated hash, restore
+               hmac     save, HMAC-SHA256 (compress ipad/opad), restore
+               refusal  sha256_compress's partial-block refusal follows the
+                        restored state, in both directions
   decimal    the same calls made with D=1 (the library must clear D itself)
 Every update call also checks its post-condition (sha2_len = 0, sha2_src
 advanced by the length).
@@ -238,6 +251,221 @@ class Suite:
             self.compare("D=1 compress counted (init, compress x2, final)",
                          hashlib.sha256(b1 + b2).digest(), got)
 
+    # --- ctx: save / restore of a stream in progress (API.md §2.1) -----------
+    def ctx_sha(self, data):
+        return hashlib.sha256(data).digest()
+
+    def ctx_layout(self):
+        """The exported block tiles exactly the four stream fields. Order is
+        private, so only extent is checked: every field inside, none
+        overlapping, widths summing to SHA256_CTX_SIZE. Addresses are from
+        the link (independent of the equate's own arithmetic)."""
+        L = self.drv.l
+        base, size = L["sha256_ctx"], L["SHA256_CTX_SIZE"]
+        fields = [("sha256_h", 32), ("total_bits", 8), ("blen", 1),
+                  ("sha256_block", 64)]
+        spans = sorted((L[n], L[n] + w, n) for n, w in fields)
+        name = "ctx layout"
+        problems = []
+        if size != sum(w for _, w in fields):
+            problems.append(f"SHA256_CTX_SIZE={size}, fields total "
+                            f"{sum(w for _, w in fields)}")
+        for lo, hi, n in spans:
+            if lo < base or hi > base + size:
+                problems.append(f"{n} ${lo:04X}-${hi - 1:04X} outside "
+                                f"ctx ${base:04X}-${base + size - 1:04X}")
+        for (lo1, hi1, n1), (lo2, hi2, n2) in zip(spans, spans[1:]):
+            if lo2 < hi1:
+                problems.append(f"{n1} and {n2} overlap")
+            elif lo2 > hi1:
+                problems.append(f"gap of {lo2 - hi1} B between {n1} and {n2}")
+        if spans[0][0] != base or spans[-1][1] != base + size:
+            problems.append("ctx block does not start/end on a field")
+        if problems:
+            self.bad(name, "; ".join(problems))
+        else:
+            self.ok(name)
+
+    def ctx_digest_so_far(self, n):
+        """update(prefix); save; final -> digest(prefix); the ctx AND every
+        byte outside it are then poisoned; restore; update(rest); final ->
+        digest(prefix + rest). Bytes outside the ctx are also poisoned
+        between the save and the first final, and again before the second
+        stream continues: they are dead between calls."""
+        d = self.drv
+        name = f"ctx digest-so-far prefix={n} (blen={n % 64})"
+        prefix = self.rand(n)
+        rest = self.rand(self.rng.choice([0, 1, 9, 63, 64, 100, 200]))
+        try:
+            d.init(ALG)
+            if prefix:
+                d.update(ALG, prefix)
+            saved = d.ctx_save()
+            d.poison_outside()
+            part = d.final(ALG)
+            d.poison_ctx()
+            d.poison_outside()
+            d.ctx_restore(saved)
+            d.poison_outside()
+            if rest:
+                d.update(ALG, rest)
+            d.poison_outside()
+            whole = d.final(ALG)
+        except AssertionError as e:
+            self.bad(name, str(e))
+            return
+        if part != self.ctx_sha(prefix):
+            self.bad(name, "digest so far\n    expected "
+                     f"{self.ctx_sha(prefix).hex()}\n    got      {part.hex()}")
+        elif whole != self.ctx_sha(prefix + rest):
+            self.bad(name, f"after restore, +{len(rest)} B\n    expected "
+                     f"{self.ctx_sha(prefix + rest).hex()}\n    got      "
+                     f"{whole.hex()}")
+        else:
+            self.ok(name)
+
+    def ctx_interleave(self, n):
+        """update(prefix); save; a complete unrelated hash (different length
+        and different blen, so every ctx field is overwritten); poison; restore;
+        update(rest); final."""
+        d = self.drv
+        name = f"ctx interleave prefix={n}"
+        prefix = self.rand(n)
+        rest = self.rand(self.rng.choice([0, 1, 9, 63, 64, 100, 200]))
+        olen = n
+        while olen == n or olen % 64 == n % 64:
+            olen = self.rng.choice([0, 1, 5, 40, 63, 64, 100, 190, 300])
+        other = self.rand(olen)
+        try:
+            d.init(ALG)
+            if prefix:
+                d.update(ALG, prefix)
+            saved = d.ctx_save()
+            got_other = d.hash(ALG, other)
+            d.poison_ctx()
+            d.poison_outside()
+            d.ctx_restore(saved)
+            if rest:
+                d.update(ALG, rest)
+            whole = d.final(ALG)
+        except AssertionError as e:
+            self.bad(name, str(e))
+            return
+        if got_other != self.ctx_sha(other):
+            self.bad(name, f"the unrelated {olen} B hash itself is wrong")
+        elif whole != self.ctx_sha(prefix + rest):
+            self.bad(name, f"(unrelated hash {olen} B)\n    expected "
+                     f"{self.ctx_sha(prefix + rest).hex()}\n    got      "
+                     f"{whole.hex()}")
+        else:
+            self.ok(name)
+
+    def ctx_hmac(self, n, dlen):
+        """update(prefix); save; HMAC-SHA256 built on this API (compress of
+        K^ipad / K^opad); restore; update(rest); final. Both the MAC and the
+        resumed stream are checked."""
+        d = self.drv
+        name = f"ctx hmac-interleave prefix={n} data={dlen}"
+        prefix, data = self.rand(n), self.rand(dlen)
+        rest = self.rand(self.rng.choice([0, 1, 63, 100]))
+        key = self.rand(32)
+        try:
+            d.init(ALG)
+            if prefix:
+                d.update(ALG, prefix)
+            saved = d.ctx_save()
+            d.init(ALG)
+            c1 = d.compress256(bytes(k ^ 0x36 for k in key) + b"\x36" * 32)
+            if data:
+                d.update(ALG, data)
+            inner = d.final(ALG)
+            d.init(ALG)
+            c2 = d.compress256(bytes(k ^ 0x5C for k in key) + b"\x5c" * 32)
+            d.update(ALG, inner)
+            mac = d.final(ALG)
+            d.poison_ctx()
+            d.poison_outside()
+            d.ctx_restore(saved)
+            if rest:
+                d.update(ALG, rest)
+            whole = d.final(ALG)
+        except AssertionError as e:
+            self.bad(name, str(e))
+            return
+        if c1 or c2:
+            self.bad(name, f"carry {c1},{c2} (want 0,0)")
+        elif mac != hmac.new(key, data, hashlib.sha256).digest():
+            self.bad(name, "the HMAC itself is wrong")
+        elif whole != self.ctx_sha(prefix + rest):
+            self.bad(name, "transcript after the HMAC\n    expected "
+                     f"{self.ctx_sha(prefix + rest).hex()}\n    got      "
+                     f"{whole.hex()}")
+        else:
+            self.ok(name)
+
+    def ctx_compress_follows_restore(self):
+        """sha256_compress's partial-block refusal follows the restored state:
+        (a) saved with a partial block buffered -> compress refuses after the
+        restore even though the stream in between was block-aligned;
+        (b) saved block-aligned -> compress runs after the restore even though
+        the stream in between had a partial block, and the digest is right."""
+        d = self.drv
+        tb = d.l["total_bits"]
+        name = "ctx compress refusal follows the restored state (a)"
+        try:
+            d.init(ALG)
+            d.update(ALG, self.rand(5))
+            saved = d.ctx_save()
+            d.init(ALG)
+            c_aligned = d.compress256(self.rand(64))
+            d.ctx_restore(saved)
+            h_before = d.read_h256()
+            tb_before = read_bytes(d.t, tb, 8)
+            c = d.compress256(self.rand(64))
+            h_after, tb_after = d.read_h256(), read_bytes(d.t, tb, 8)
+        except AssertionError as e:
+            self.bad(name, str(e))
+        else:
+            if c_aligned != 0:
+                self.bad(name, f"fresh stream refused (carry {c_aligned})")
+            elif c != 1:
+                self.bad(name, f"carry {c} after restoring a partial block "
+                               f"(want 1)")
+            elif h_after != h_before or tb_after != tb_before:
+                self.bad(name, "refusal changed the chaining value or length")
+            else:
+                self.ok(name)
+        name = "ctx compress refusal follows the restored state (b)"
+        b1, b2 = self.rand(64), self.rand(64)
+        try:
+            d.init(ALG)
+            c0 = d.compress256(b1)
+            saved = d.ctx_save()
+            d.update(ALG, self.rand(5))
+            d.ctx_restore(saved)
+            c1 = d.compress256(b2)
+            got = d.final(ALG)
+        except AssertionError as e:
+            self.bad(name, str(e))
+            return
+        if c0 or c1:
+            self.bad(name, f"carry {c0},{c1} (want 0,0)")
+        else:
+            self.compare(name, hashlib.sha256(b1 + b2).digest(), got)
+
+    def ctx(self):
+        self.ctx_layout()
+        lens = [0, 1, 55, 56, 63, 64, 65, 119, 120, 128]
+        lens += [self.rng.randint(2, 1000) for _ in range(3)]
+        for n in lens:
+            self.ctx_digest_so_far(n)
+        for n in lens:
+            self.ctx_interleave(n)
+        for n, dlen in ((0, 0), (1, 32), (55, 55), (64, 97), (100, 32),
+                        (self.rng.randint(1, 300), self.rng.choice([0, 32]))):
+            self.ctx_hmac(n, dlen)
+        self.ctx_compress_follows_restore()
+
     def compress(self):
         d = self.drv
         # oracle: arbitrary chaining values
@@ -331,14 +559,17 @@ def main():
     groups = [("kat", Suite.kat), ("boundary", Suite.boundary),
               ("multi", Suite.multi), ("chain", Suite.chain),
               ("empty-update", Suite.empty_update), ("compress", Suite.compress),
-              ("decimal", Suite.decimal)]
+              ("ctx", Suite.ctx), ("decimal", Suite.decimal)]
 
     aborted = False
     with sv.start_manager(prg) as mgr:
         inst = mgr.acquire()
         print(f"VICE PID={inst.pid} port={inst.port}")
         sv.wait_ready(inst.transport)
-        suite = Suite(sv.Sha2Driver(inst.transport, labels), rng, args.verbose)
+        drv = sv.Sha2Driver(inst.transport, labels)
+        drv.sha256_bss = sv.segment_range(PROFILE, args.build_dir,
+                                          "LIB_SHA2_SHA256_BSS")
+        suite = Suite(drv, rng, args.verbose)
         for gname, fn in groups:
             before = (suite.passed, suite.failed)
             try:

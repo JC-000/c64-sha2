@@ -10,6 +10,7 @@ c64-test-harness installed.
 """
 
 import os
+import re
 import subprocess
 import sys
 
@@ -55,9 +56,11 @@ REQUIRED_LABELS = {
                "sha512_digest"] + _COMMON_LABELS,
     # sha256_h is not exported; it is in the labels because the archive is
     # assembled with -g. The compress test reads and seeds it.
+    # sha256_ctx / SHA256_CTX_SIZE are the exported stream-state block
+    # (API.md §2.1); the save/restore tests take both from the build.
     "sha256": ["sha256_init", "sha256_update", "sha256_final",
                "sha256_compress", "sha256_digest", "sha256_block",
-               "sha256_h"] + _COMMON_LABELS,
+               "sha256_h", "sha256_ctx", "SHA256_CTX_SIZE"] + _COMMON_LABELS,
 }
 
 
@@ -69,6 +72,28 @@ def prg_paths(profile, build_dir):
     build_dir = resolve_build_dir(build_dir)
     return (os.path.join(build_dir, f"sha2-test-{profile}.prg"),
             os.path.join(build_dir, f"labels-{profile}.txt"))
+
+
+def segment_range(profile, build_dir, segment):
+    """(start, size) of a segment in the test PRG's ld65 map. The tools that
+    need the extent of a library's BSS take it from the link, not from a
+    label list, so a state byte placed outside the documented block cannot
+    hide from a poisoning test."""
+    path = os.path.join(resolve_build_dir(build_dir),
+                        f"sha2-test-{profile}.map")
+    on = False
+    with open(path) as f:
+        for line in f:
+            if line.startswith("Segment list:"):
+                on = True
+                continue
+            if on:
+                m = re.match(r"^(\S+)\s+([0-9A-F]{6})\s+([0-9A-F]{6})\s+"
+                             r"([0-9A-F]{6})", line)
+                if m and m.group(1) == segment:
+                    return int(m.group(2), 16), int(m.group(4), 16)
+    print(f"FATAL: segment {segment} not in {path}")
+    sys.exit(1)
 
 
 def build_if_needed(profile, build_dir):
@@ -190,6 +215,45 @@ class Sha2Driver:
     def write_h256(self, words):
         write_bytes(self.t, self.l["sha256_h"],
                     b"".join(w.to_bytes(4, "little") for w in words))
+
+    # --- SHA-256 stream state: save / restore (API.md §2.1) ------------------
+    # Done the way a consumer does it: copy SHA256_CTX_SIZE bytes out of
+    # sha256_ctx, and later copy them back, between API calls. Address and
+    # size come from the build's labels, never from constants here.
+    POISON = 0xA5
+
+    def ctx_extent(self):
+        return self.l["sha256_ctx"], self.l["SHA256_CTX_SIZE"]
+
+    def ctx_save(self):
+        base, size = self.ctx_extent()
+        return read_bytes(self.t, base, size)
+
+    def ctx_restore(self, saved):
+        base, size = self.ctx_extent()
+        assert len(saved) == size
+        write_bytes(self.t, base, saved)
+
+    def poison_ctx(self):
+        base, size = self.ctx_extent()
+        write_bytes(self.t, base, bytes([self.POISON]) * size)
+
+    def poison_outside(self):
+        """Fill every byte of LIB_SHA2_SHA256_BSS that is NOT in the ctx block
+        (workspace, round and sigma scratch, the digest) with the poison
+        byte. Everything there is dead between calls, which is what lets a
+        consumer leave it out of a saved copy."""
+        start, size = self.sha256_bss
+        base, csize = self.ctx_extent()
+        assert start <= base and base + csize <= start + size, \
+            "ctx block lies outside LIB_SHA2_SHA256_BSS"
+        if base > start:
+            write_bytes(self.t, start, bytes([self.POISON]) * (base - start))
+        tail = start + size - (base + csize)
+        if tail:
+            write_bytes(self.t, base + csize, bytes([self.POISON]) * tail)
+
+    sha256_bss = None   # (start, size); set by tools that call poison_outside
 
     def hash_chunks(self, alg, chunks):
         self.init(alg)

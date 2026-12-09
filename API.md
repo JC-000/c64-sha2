@@ -98,6 +98,8 @@ Example:
 | `sha256_compress` | code | **Block-level entry** (see below). Returns C=0 when it ran and C=1 when it refused. |
 | `sha256_block` | data, 64 B | The block buffer. `sha256_compress` reads its input from here. It is also `update`'s internal buffer. |
 | `sha256_digest` | data, 32 B | Valid from `sha256_final` until the next one. |
+| `sha256_ctx` | data, `SHA256_CTX_SIZE` B | Base of the stream state. Copy it out and back to save and restore a stream in progress (§2.1). `sha256_block` is the last 64 bytes of it. |
+| `SHA256_CTX_SIZE` | absolute equate, 105 | Size of that block. |
 
 The same rules apply: init before the first update and after every final,
 and any length can be hashed by chaining updates. The 64-bit bit counter is
@@ -172,6 +174,110 @@ and its HMAC driver pads by hand, so the port is not a rename:
 | `input_buffer` / `input_length` (≤ 255 B, hashed by `sha256_update`) | `sha2_src` / `sha2_len`, any length, any number of calls |
 | `sha256_final` copies H to `sha256_hash` | `sha256_final` pads and writes `sha256_digest` |
 | `sha256_process_block` over hand-built padding blocks | `sha256_compress` for the key block only; the message goes through `update` and the padding through `final` |
+
+### 2.1 Saving and restoring a stream in progress (`sha256_ctx`)
+
+`sha256_final` ends a stream, and the stream state is private. Two uses need
+more than that: the digest of the data so far while the same stream keeps
+absorbing (a TLS transcript hash), and an HMAC run between two updates of a
+stream. The library has one context and no save or restore routine; the
+caller owns the copy.
+
+**The contract.** Copy `SHA256_CTX_SIZE` bytes from `sha256_ctx` to a buffer
+you own, and later copy them back, **between API calls and never during
+one** (the routines are not re-entrant, §0). After the copy-back the stream is
+exactly as it was when you copied it out: chaining value, message length and
+any partly filled block. The block holds, in an order that is private and
+may change in any release, the chaining value, the bit counter, the
+buffered-byte count and `sha256_block`. Treat it as opaque and copy it whole.
+`SHA256_CTX_SIZE` is 105 in this release.
+
+What is *not* in the block, and so needs no saving: `sha2_src` / `sha2_len`
+(set them before every update, as always), `sha256_digest` (output only: a
+restore does not touch it, so a digest you have not yet copied away survives),
+and the workspace and round scratch inside the library, which are dead
+between calls. `tools/test_sha256.py` group `ctx` overwrites every byte of the
+library's BSS outside the block with `$A5` between calls to hold the library
+to that.
+
+**Rules.**
+
+* Save **before** `sha256_final`. A copy taken after a final is a padded
+  state, and continuing from it is undefined (§0, final once).
+* A saved copy is valid only for the library build that produced it. Do not
+  keep one across a rebuild or a version change; the layout is private.
+* Do not read or write fields inside the block; only the whole-block copy is
+  supported. (`sha256_block` stays exported by name for `sha256_compress`
+  and may be written when nothing is buffered, as §2 says.)
+* **The copy is secret material.** It holds the chaining value and up to 63
+  buffered message bytes, and the buffer holding it keeps them until
+  overwritten. The caller is responsible for clearing its copy. The library
+  does not wipe its own state after `sha256_final` either.
+* **Size your buffer from the equate, not from 105.** `SHA256_CTX_SIZE` is
+  an import, so it cannot size a `.res`. Reserve what you need and pin it at
+  link time, as the snippet below does.
+* **`sha256_compress` follows the restored state.** The "partial block
+  buffered" test reads the buffered-byte count, which a restore brings back.
+  Restoring a copy taken with a partial block makes `sha256_compress` refuse
+  (C=1) even if the stream you restored over was block-aligned, and restoring
+  one taken block-aligned makes it run even if the stream in between had
+  bytes buffered. After `sha256_init` the count is 0, so an HMAC run between
+  save and restore (below) can always use `sha256_compress`.
+
+The copy loops, assuming a 105-byte reserve:
+
+```asm
+        .import   sha256_ctx, SHA256_CTX_SIZE
+
+SAVED_MAX = 105
+.assert SHA256_CTX_SIZE <= SAVED_MAX, lderror, "SHA256_CTX_SIZE grew: enlarge saved_ctx"
+.assert SAVED_MAX <= 128, error, "the loops below end on BPL"
+
+ctx_save:                          ; library -> saved_ctx
+        ldx #<(SHA256_CTX_SIZE - 1)
+@l:     lda sha256_ctx, x
+        sta saved_ctx, x
+        dex
+        bpl @l
+        rts
+
+ctx_restore:                       ; saved_ctx -> library
+        ldx #<(SHA256_CTX_SIZE - 1)
+@l:     lda saved_ctx, x
+        sta sha256_ctx, x
+        dex
+        bpl @l
+        rts
+
+saved_ctx:  .res SAVED_MAX         ; clear it when you are done with it
+```
+
+**Digest so far.** Absorb with `sha256_update` as usual. When you need the
+digest of everything absorbed so far:
+
+```asm
+        jsr ctx_save
+        jsr sha256_final           ; digest of the data so far in sha256_digest
+        ; copy sha256_digest (32 B) to your own buffer now
+        jsr ctx_restore            ; the stream is back; keep calling sha256_update
+```
+
+**HMAC between updates of a stream.** Build the HMAC as in §2; it starts
+with `sha256_init`, so it overwrites the whole block:
+
+```asm
+        jsr ctx_save
+        ; HMAC-SHA256 (§2): init, compress K^ipad, update, final, init,
+        ; compress K^opad, update inner, final -> MAC in sha256_digest
+        ; copy the MAC out of sha256_digest
+        jsr ctx_restore            ; the interrupted stream continues
+```
+
+`tools/test_sha256.py` checks both recipes against `hashlib` and `hmac.new`,
+with the stream saved at buffered-byte counts 0, 1, 55, 56 and 63 among
+others.
+
+There is no SHA-384/512 equivalent in this release.
 
 ## 3. Zero page (§2)
 

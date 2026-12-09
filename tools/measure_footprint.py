@@ -75,7 +75,8 @@ SURFACE = {
     "sha512": {"sha384_init", "sha512_init", "sha384_update", "sha512_update",
                "sha384_final", "sha512_final", "sha384_digest", "sha512_digest"},
     "sha256": {"sha256_init", "sha256_update", "sha256_final",
-               "sha256_compress", "sha256_digest", "sha256_block"},
+               "sha256_compress", "sha256_digest", "sha256_block",
+               "sha256_ctx", "SHA256_CTX_SIZE"},
 }
 # §8.4 K-table rows, measured as (end label - start label) in the link.
 K_ROWS = {"sha512": ("sha384_k", "k_table", "k_table_end"),

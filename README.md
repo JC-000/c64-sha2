@@ -8,7 +8,10 @@ library shortname `sha2`.
 tests and cycle counts are from VICE; nothing has been run on real hardware.
 `sha2.a` is link-checked, but the test PRGs link the individual
 implementations, not that combined archive. HMAC, HMAC-DRBG and HKDF are not
-included; `sha256_compress` is the entry an HMAC builds on (API.md §2).
+included; `sha256_compress` is the entry an HMAC builds on (API.md §2), and
+a SHA-256 stream in progress can be saved and restored by copying a block of
+bytes (`sha256_ctx`, API.md §2.1), for a digest of the data so far or to run
+an HMAC between updates.
 
 | Archive | Contents | Built with |
 |---|---|---|
@@ -187,7 +190,7 @@ make test HARNESS_PYTHON=$PY                 # all three suites (C64_SKIP_BUILD=
 The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
 `hashlib` when each suite starts.
 
-**SHA-256** has 41 cases:
+**SHA-256** has 76 cases:
 
 * the same groups as SHA-512 below, with boundary lengths
   {0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 255, 256};
@@ -199,7 +202,14 @@ The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
     `hashlib` on 304 messages first;
   * init + compress ×2 + final against `hashlib`;
   * HMAC-SHA256 built on `compress` against `hmac.new`;
-  * the misuse case, which must return C=1 and change nothing.
+  * the misuse case, which must return C=1 and change nothing;
+* a `ctx` group (35 cases): the stream state is copied out of and back into
+  `sha256_ctx` (`SHA256_CTX_SIZE` bytes, both taken from the build's labels),
+  with the block and every other byte of the library's BSS overwritten with
+  `$A5` before each restore. Digest-so-far at 13 prefix lengths (buffered-byte
+  counts 0, 1, 55, 56, 63 and more), the same with a complete unrelated hash
+  between save and restore, HMAC-SHA256 between save and restore against
+  `hmac.new`, and the `sha256_compress` refusal following the restored state.
 
 **SHA-384/512** coverage per algorithm and profile is 29 cases:
 

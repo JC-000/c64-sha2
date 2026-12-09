@@ -6,6 +6,26 @@ whenever an entry point's behaviour or the exported surface changes.
 
 ## [Unreleased]
 
+### Added
+
+- **SHA-256: save and restore a stream in progress (issue #1).** Two new
+  exports, `sha256_ctx` and `SHA256_CTX_SIZE` (105, an absolute equate). The
+  stream state (chaining value, bit counter, buffered-byte count and
+  `sha256_block`) is now one contiguous block; copying `SHA256_CTX_SIZE` bytes
+  out of `sha256_ctx` between calls, and back in later, saves and restores
+  the stream. That gives the digest of the data so far followed by more
+  updates, and an HMAC run between two updates, with no new code: resident
+  bytes and cycles are unchanged (code 912 B, 325,824 cycles per
+  `sha256_compress`, 329,046 per block via update, before and after). The
+  field order inside is private. The saved copy is message-derived state and
+  the caller must clear it. API.md §2.1; `tools/test_sha256.py` group `ctx`;
+  red/green record in `docs/redgreen-issue1-ctx.md`.
+  Moving the block changed the address of `sha256_block` and the layout of
+  the library's BSS (size unchanged, 183 B); no exported name was removed or
+  renamed, and `LIB_SHA2_ABI_VERSION` stays 1 (see that file for the reading
+  of the counter rule this rests on).
+- SHA-384/512 have no equivalent.
+
 ### Documentation
 
 - API.md §6: c64-nist-curves v0.17.0 no longer exports `sha384_*`, so the
