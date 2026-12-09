@@ -1,4 +1,4 @@
-# c64-sha2 API (v0.1.1, ABI 2)
+# c64-sha2 API (v0.2.0, ABI 2)
 
 Every routine clobbers A, X, Y and the flags, and none of them is re-entrant:
 do not call into the library from an IRQ while another call is running.
@@ -405,7 +405,7 @@ All of these are exported `: abs`, so imports need no address-size override.
 
 | Equate | sha2.a | sha2-sha512.a | sha2-sha512-compact.a | sha2-sha256.a |
 |---|---:|---:|---:|---:|
-| `LIB_SHA2_VERSION_MAJOR` / `_MINOR` / `_PATCH` | 0 / 1 / 0 | 0 / 1 / 0 | 0 / 1 / 0 | 0 / 1 / 0 |
+| `LIB_SHA2_VERSION_MAJOR` / `_MINOR` / `_PATCH` | 0 / 2 / 0 | 0 / 2 / 0 | 0 / 2 / 0 | 0 / 2 / 0 |
 | `LIB_SHA2_ABI_VERSION` | 2 | 2 | 2 | 2 |
 | `LIB_SHA2_ZP_USAGE_BYTES` | 8 | 8 | 6 | 4 |
 | `LIB_SHA2_RESIDENT_BYTES` | 10,240 (measured 10,100) | 8,960 (measured 8,888) | 1,792 (measured 1,569) | 1,280 (measured 1,212) |

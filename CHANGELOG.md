@@ -6,6 +6,8 @@ whenever an entry point's behaviour or the exported surface changes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
 - **SHA-256: save and restore a stream in progress (issue #1).** Two new

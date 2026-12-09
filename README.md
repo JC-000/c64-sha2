@@ -4,7 +4,7 @@ SHA-256, SHA-384 and SHA-512 (FIPS 180-4) for the Commodore 64, in 6502
 assembly (ca65/ld65). This is a c64-lib-contract adopter (SPEC v1.3.0) with
 library shortname `sha2`.
 
-**Status: v0.1.1.** Pin the tag. All
+**Status: v0.2.0.** Pin the tag. All
 tests and cycle counts are from VICE; nothing has been run on real hardware.
 `sha2.a` is link-checked, but the test PRGs link the individual
 implementations, not that combined archive. HMAC, HMAC-DRBG and HKDF are not
