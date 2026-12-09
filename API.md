@@ -26,8 +26,9 @@ same in `sha2.a` and `sha2-sha256.a`; it has one profile.
   so input that runs past `$FFFF` continues at `$0000`. Keep
   `sha2_src + sha2_len` at or below `$10000`.
 * **Compress after final.** A final does not reset the block-buffer count,
-  so `sha256_compress` (or an update) after a final and before an init is
-  undefined. Call an init first.
+  so `sha256_compress` (or an update) after a final is undefined until the
+  stream is defined again by an init, or by restoring a `sha256_ctx` copy
+  saved before that final (§2.1). A copy saved after a final does not do it.
 * **The default ZP slots are BASIC's** (§3). BASIC must not run during a
   hash, and **returning to BASIC after a hash breaks it** unless you
   restore `$80-$87` first (§3).
@@ -101,7 +102,8 @@ Example:
 | `sha256_ctx` | data, `SHA256_CTX_SIZE` B | Base of the stream state. Copy it out and back to save and restore a stream in progress (§2.1). `sha256_block` is the last 64 bytes of it. |
 | `SHA256_CTX_SIZE` | absolute equate, 105 | Size of that block. |
 
-The same rules apply: init before the first update and after every final,
+The same rules apply: init before the first update and after every final
+(or, after a final, restore a `sha256_ctx` copy saved before it, §2.1),
 and any length can be hashed by chaining updates. The 64-bit bit counter is
 exact for any total a C64 can feed it.
 
@@ -208,7 +210,9 @@ segment is not covered.
 **Rules.**
 
 * Save **before** `sha256_final`. A copy taken after a final is a padded
-  state, and continuing from it is undefined (§0, final once).
+  state, and continuing from it is undefined (§0, final once). In the
+  digest-so-far recipe below, the restore stands in for the init that
+  would otherwise follow the final: no init is called, and none is needed.
 * A saved copy is valid only for the library build that produced it. Do not
   keep one across a rebuild or a version change; the layout is private.
 * Do not read or write fields inside the block; only the whole-block copy is
@@ -254,6 +258,7 @@ ctx_restore:                       ; saved_ctx -> library
         bpl @l
         rts
 
+        .segment "BSS"             ; writable; "BSS" is a segment cfg/sha2-example.cfg defines
 saved_ctx:  .res SAVED_MAX         ; clear it when you are done with it
 ```
 

@@ -192,8 +192,11 @@ The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
 
 **SHA-256** has 140 cases:
 
-* the same groups as SHA-512 below, with boundary lengths
-  {0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 255, 256};
+* the first five groups of the SHA-384/512 list below (27 cases: 3 FIPS
+  examples, 15 boundary, 5 multi-block, 3 chained, 1 empty update), with
+  SHA-256's boundary lengths {0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127,
+  128, 129, 255, 256}; the D-flag item of that list is not among them,
+  `decimal` below replaces it;
 * a `decimal` group (2 cases): a chained message and a counted
   compress ×2 + final, with every call made with the D flag set;
 * a `compress` group (12 cases):
