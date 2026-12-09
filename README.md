@@ -4,11 +4,14 @@ SHA-256, SHA-384 and SHA-512 (FIPS 180-4) for the Commodore 64, in 6502
 assembly (ca65/ld65). This is a c64-lib-contract adopter (SPEC v1.3.0) with
 library shortname `sha2`.
 
-**Status: v0.1.1.** Pin the tag. All
+**Status: v0.2.0.** Pin the tag. All
 tests and cycle counts are from VICE; nothing has been run on real hardware.
 `sha2.a` is link-checked, but the test PRGs link the individual
 implementations, not that combined archive. HMAC, HMAC-DRBG and HKDF are not
-included; `sha256_compress` is the entry an HMAC builds on (API.md §2).
+included; `sha256_compress` is the entry an HMAC builds on (API.md §2), and
+a SHA-256 stream in progress can be saved and restored by copying a block of
+bytes (`sha256_ctx`, API.md §2.1), for a digest of the data so far or to run
+an HMAC between updates.
 
 | Archive | Contents | Built with |
 |---|---|---|
@@ -140,8 +143,8 @@ and links it into the same bench PRG skeleton (`test/test_main.s`,
   `sha256_compress` alone, which is the byte-by-byte copy into the block
   buffer.
 * **What it costs.** The structure follows the compact SHA-512 profile
-  (`src/sha512_compact.s`): one 104-byte workspace, and the a..h shift done
-  as a pointer move. Each sigma is built from three chained rotations driven
+  (`src/sha512_compact.s`): one 145-byte workspace window (40 B of scratch
+  followed by the 105 B ctx block), and the a..h shift done as a pointer move. Each sigma is built from three chained rotations driven
   by a 12-byte descriptor table. The ~1% speed cost buys a smaller and
   branch-free implementation.
 
@@ -187,10 +190,13 @@ make test HARNESS_PYTHON=$PY                 # all three suites (C64_SKIP_BUILD=
 The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
 `hashlib` when each suite starts.
 
-**SHA-256** has 41 cases:
+**SHA-256** has 140 cases:
 
-* the same groups as SHA-512 below, with boundary lengths
-  {0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 255, 256};
+* the first five groups of the SHA-384/512 list below (27 cases: 3 FIPS
+  examples, 15 boundary, 5 multi-block, 3 chained, 1 empty update), with
+  SHA-256's boundary lengths {0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 127,
+  128, 129, 255, 256}; the D-flag item of that list is not among them,
+  `decimal` below replaces it;
 * a `decimal` group (2 cases): a chained message and a counted
   compress ×2 + final, with every call made with the D flag set;
 * a `compress` group (12 cases):
@@ -199,7 +205,19 @@ The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
     `hashlib` on 304 messages first;
   * init + compress ×2 + final against `hashlib`;
   * HMAC-SHA256 built on `compress` against `hmac.new`;
-  * the misuse case, which must return C=1 and change nothing.
+  * the misuse case, which must return C=1 and change nothing;
+* a `ctx` group (99 cases): the stream state is copied out of and back into
+  `sha256_ctx` (`SHA256_CTX_SIZE` bytes, both taken from the build's labels).
+  Each of three case kinds runs under each of three fill values (`$00`, `$FF`
+  and `$A5`), 32 x 3 = 96 cases: digest-so-far at 13 prefix lengths
+  (buffered-byte counts 0, 1, 55, 56, 63 and more), the same with a complete
+  unrelated hash between save and restore (13), and HMAC-SHA256 between save
+  and restore against `hmac.new` (6). Before each restore the ctx block is
+  overwritten with the fill value, and so is every other byte of the
+  `LIB_SHA2_SHA256_BSS` segment outside the block; state kept in any other
+  segment is not covered. The remaining three cases fill nothing: one layout
+  case (the block tiles the four stream fields exactly) and two cases that
+  the `sha256_compress` refusal follows the restored state.
 
 **SHA-384/512** coverage per algorithm and profile is 29 cases:
 

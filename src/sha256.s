@@ -37,6 +37,13 @@
 ;           init; sha256_block = K^opad; compress; update(inner); final
 ;   sha256_block    64 B   (BSS)  the block buffer, wire (big-endian) order
 ;   sha256_digest   32 B   (BSS)  valid from sha256_final until the next one
+;   sha256_ctx      (BSS)  base of the stream state, SHA256_CTX_SIZE bytes
+;   SHA256_CTX_SIZE  105   (absolute equate) size of that block
+;       Copying SHA256_CTX_SIZE bytes out of sha256_ctx between calls, and
+;       back in later, saves and restores the stream in progress (digest so
+;       far; HMAC interleaving). The block holds, in a private order, the
+;       chaining value, the bit counter, the buffered-byte count and
+;       sha256_block. Nothing else is live between calls. API.md §2.1.
 ;
 ; ZP: sha2_src, sha2_len only. All other state is in LIB_SHA2_SHA256_BSS.
 ;
@@ -51,13 +58,12 @@
 ; the digest is written big-endian: digest[j] = H[j XOR 3].
 ;
 ; Design (same shape as the SHA-512 compact profile, src/sha512_compact.s):
-;   * One workspace `ws` (104 B) holds every word a round touches, so the
-;     32-bit helpers take two 8-bit offsets (X = destination, Y = source):
-;        ws+  0 .. 31   V: working variables a..h, rotating (see below)
-;        ws+ 32 .. 95   sha256_block, reused in place as the rolling schedule
-;                       W[t mod 16] (FIPS 180-4 §6.2.2 with a 16-word buffer)
-;        ws+ 96 .. 99   R: rotate register
-;        ws+100 ..103   S: accumulator
+;   * One workspace window `ws` holds every word a round touches, so the
+;     32-bit helpers take two 8-bit offsets (X = destination, Y = source).
+;     The map is below the .export lines: V (a..h, rotating, see below) at
+;     V_OFF, R (rotate register) at R_OFF, S (accumulator) at S_OFF, and
+;     sha256_block at W_OFF, reused in place as the rolling schedule
+;     W[t mod 16] (FIPS 180-4 §6.2.2 with a 16-word buffer).
 ;   * The a..h shift is a pointer move: letter k lives at V[(p + 4k) mod 32]
 ;     and each round does p -= 4. 64 rounds is a multiple of 8, so the
 ;     letters are back in place for H += V.
@@ -80,14 +86,33 @@
 
 .export sha256_init, sha256_update, sha256_final, sha256_compress
 .export sha256_digest, sha256_block
+.export sha256_ctx
+.export SHA256_CTX_SIZE: abs    ; `: abs` as lib_version.s: it fits a byte
 
 .importzp sha2_src, sha2_len
 
+; Workspace `ws`: every word a round touches is addressed as ws + an 8-bit
+; offset, so V, R, S and the schedule W must all lie within 256 bytes of ws.
+; The stream state (the exported ctx block, see the BSS section) sits INSIDE
+; that window, and W is the block buffer in it:
+;
+;   ws+  0 .. 31    V: working variables a..h        (scratch, outside ctx)
+;   ws+ 32 .. 35    R: rotate register               (scratch, outside ctx)
+;   ws+ 36 .. 39    S: accumulator                   (scratch, outside ctx)
+;   ws+ 40 .. 71    sha256_h        \
+;   ws+ 72 .. 79    total_bits       |  the ctx block, SHA256_CTX_SIZE bytes
+;   ws+ 80          blen             |
+;   ws+ 81 .. 144   sha256_block    /   (reused in place as W)
+;
+; The scratch comes BEFORE the ctx because the schedule IS the block buffer,
+; which ends the ctx: with V at ws+0 (voff returns a bare 0..31 offset) the
+; block cannot also sit 32 bytes in, so the window starts at the scratch and
+; runs through the ctx. Offsets are all < 256 (asserted at the end).
 V_OFF   = 0
-W_OFF   = 32
-R_OFF   = 96
-S_OFF   = 100
-WS_SIZE = 104
+R_OFF   = 32
+S_OFF   = 36
+SCR_SIZE = 40                   ; V + R + S
+W_OFF   = SCR_SIZE + 32 + 8 + 1 ; ws -> sha256_block; asserted against the labels
 
 ; sig_desc row offsets
 D_SIG0 = 0              ; Sigma0: ROTR 2, 13, 22
@@ -98,19 +123,32 @@ D_sig1 = 9              ; sigma1: ROTR 17, 19, SHR 10
 ; ---------------------------------------------------------------------------
 .segment "LIB_SHA2_SHA256_BSS"
 
-ws:            .res WS_SIZE
+; Scratch: dead between calls, NOT part of the saved stream state.
+ws:            .res SCR_SIZE    ; V, R, S (see the window map above)
+
+; The stream state, exported as sha256_ctx / SHA256_CTX_SIZE. Copying
+; SHA256_CTX_SIZE bytes out of sha256_ctx between calls, and back in later,
+; saves and restores the stream. KEEP IT CONTIGUOUS AND COMPLETE: every byte
+; of live state between calls is here, and nothing else is (the asserts at
+; the end of this file pin it). The field order is private.
+sha256_ctx:
 sha256_h:      .res 32  ; chaining value H0..H7, LE words (not exported)
 total_bits:    .res 8   ; message length in bits, 64-bit LE
 blen:          .res 1   ; bytes buffered in sha256_block (0..63)
+sha256_block:  .res 64  ; block buffer; W in place during compression
+sha256_ctx_end:
+
+SHA256_CTX_SIZE = sha256_ctx_end - sha256_ctx
+
+; Scratch, dead between calls.
 t_idx:         .res 1   ; round 0..63
 p_off:         .res 1   ; offset of `a` in V (multiple of 4)
 rmode:         .res 1   ; rotR: current descriptor
 sg_src:        .res 1   ; sigma: ws offset of x
 sg_desc:       .res 1   ; sigma: next descriptor index
 sg_n:          .res 1   ; sigma: terms left
-sha256_digest: .res 32
+sha256_digest: .res 32  ; output only; outside the ctx
 
-sha256_block = ws + W_OFF
 blk          = sha256_block
 
 ; ---------------------------------------------------------------------------
@@ -620,6 +658,22 @@ sig_desc:
         .include "sha256_consts.inc"   ; IV, then K (K is last)
 sha256_k_table_end:     ; tools/measure_footprint.py measures the §8.4 row
 
-.assert WS_SIZE <= 256, error, "SHA-256 workspace must fit an 8-bit index"
-.assert S_OFF + 4 = WS_SIZE, error, "workspace layout changed: recheck offsets"
+.assert sha256_ctx_end - ws <= 256, error, "SHA-256 workspace window must fit an 8-bit index"
+.assert V_OFF = 0, error, "voff returns a bare 0..31 offset and ignores V_OFF: V must sit at ws+0"
+.assert S_OFF + 4 = SCR_SIZE, error, "workspace layout changed: recheck offsets"
 .assert R_OFF + 4 = S_OFF, error, "add_bits uses R:S as one 8-byte addend"
+
+; The exported ctx block (API.md §2.1): contiguous, exactly these four fields,
+; and the size consumers copy. Each line fails if a field moves out of the
+; block, a gap or a foreign byte enters it, or the size drifts from 105.
+; Written as label DIFFERENCES: ca65 folds those to constants at assembly time
+; (so `make lib*` fails by itself); the form `a = b + n` is not folded and
+; would be deferred to whichever ld65 link comes first.
+.assert sha256_ctx - ws = SCR_SIZE, error, "ctx must follow the V/R/S scratch directly"
+.assert sha256_h - sha256_ctx = 0, error, "ctx block: sha256_h must open the block"
+.assert total_bits - sha256_h = 32, error, "ctx block: total_bits must follow sha256_h"
+.assert blen - total_bits = 8, error, "ctx block: blen must follow total_bits"
+.assert sha256_block - blen = 1, error, "ctx block: sha256_block must follow blen"
+.assert sha256_ctx_end - sha256_block = 64, error, "ctx block must end with sha256_block"
+.assert SHA256_CTX_SIZE = 105, error, "SHA256_CTX_SIZE is published as 105 = h 32 + total_bits 8 + blen 1 + block 64"
+.assert sha256_block - ws = W_OFF, error, "W_OFF must address sha256_block inside the workspace window"

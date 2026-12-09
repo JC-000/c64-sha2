@@ -22,6 +22,7 @@
 .ifdef FP_SHA256
 .import sha256_init, sha256_update, sha256_final, sha256_compress
 .import sha256_digest, sha256_block
+.import sha256_ctx, SHA256_CTX_SIZE
 .import LIB_SHA2_PRECALC_sha256_k_SIZE
 .endif
 
@@ -42,5 +43,6 @@
 .ifdef FP_SHA256
         .word sha256_init, sha256_update, sha256_final, sha256_compress
         .word sha256_digest, sha256_block
+        .word sha256_ctx, SHA256_CTX_SIZE
         .word LIB_SHA2_PRECALC_sha256_k_SIZE
 .endif
