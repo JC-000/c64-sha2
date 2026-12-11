@@ -172,10 +172,11 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--verbose", action="store_true")
     sv.add_build_dir_arg(ap)
+    sv.add_target_args(ap)
     args = ap.parse_args()
 
     seed = args.seed if args.seed is not None else secrets.randbits(64)
-    print(f"Profile: {args.profile}")
+    print(f"Profile: {args.profile}  Target: {args.target}")
     print(f"Seed: {seed} ({'given' if args.seed is not None else 'drawn from secrets'};"
           f" reproduce with --seed {seed})")
     rng = random.Random(seed)
@@ -188,11 +189,11 @@ def main():
               ("multi", Suite.multi), ("chain", Suite.chain),
               ("empty-update", Suite.empty_update), ("decimal", Suite.decimal)]
 
-    with sv.start_manager(prg) as mgr:
-        inst = mgr.acquire()
-        print(f"VICE PID={inst.pid} port={inst.port}")
-        sv.wait_ready(inst.transport)
-        suite = Suite(sv.Sha2Driver(inst.transport, labels), rng, args.verbose)
+    groups = sv.select_groups(groups, args.groups)
+
+    with sv.open_target(args.target, prg) as tgt:
+        suite = Suite(sv.Sha2Driver(tgt.transport, labels, caller=tgt.caller),
+                      rng, args.verbose)
         aborted = False
         for alg in ALGS:
             for gname, fn in groups:
@@ -211,7 +212,6 @@ def main():
                     break
             if aborted:
                 break
-        mgr.release(inst)
 
     total = suite.passed + suite.failed
     print("=" * 60)

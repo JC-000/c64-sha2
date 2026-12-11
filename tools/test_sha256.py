@@ -555,10 +555,11 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--verbose", action="store_true")
     sv.add_build_dir_arg(ap)
+    sv.add_target_args(ap)
     args = ap.parse_args()
 
     seed = args.seed if args.seed is not None else secrets.randbits(64)
-    print(f"Profile: {PROFILE}")
+    print(f"Profile: {PROFILE}  Target: {args.target}")
     print(f"Seed: {seed} ({'given' if args.seed is not None else 'drawn from secrets'};"
           f" reproduce with --seed {seed})")
     rng = random.Random(seed)
@@ -574,12 +575,11 @@ def main():
               ("empty-update", Suite.empty_update), ("compress", Suite.compress),
               ("ctx", Suite.ctx), ("decimal", Suite.decimal)]
 
+    groups = sv.select_groups(groups, args.groups)
+
     aborted = False
-    with sv.start_manager(prg) as mgr:
-        inst = mgr.acquire()
-        print(f"VICE PID={inst.pid} port={inst.port}")
-        sv.wait_ready(inst.transport)
-        drv = sv.Sha2Driver(inst.transport, labels)
+    with sv.open_target(args.target, prg) as tgt:
+        drv = sv.Sha2Driver(tgt.transport, labels, caller=tgt.caller)
         drv.sha256_bss = sv.segment_range(PROFILE, args.build_dir,
                                           "LIB_SHA2_SHA256_BSS")
         suite = Suite(drv, rng, args.verbose)
@@ -597,7 +597,6 @@ def main():
             print(f"[{ALG}] {gname:13s} {p}/{p + f} passed")
             if aborted:
                 break
-        mgr.release(inst)
 
     total = suite.passed + suite.failed
     print("=" * 60)
