@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 
 from c64_test_harness import (
     Labels, ViceConfig, ViceInstanceManager,
@@ -155,10 +156,13 @@ class Sha2Driver:
     # so sha256_compress's carry still reaches the caller.
     DECIMAL_TRAMPOLINE = 0xC000
 
-    def __init__(self, transport, labels, update_timeout=240.0):
+    def __init__(self, transport, labels, update_timeout=240.0, caller=None):
         self.t = transport
         self.l = labels
         self.update_timeout = update_timeout
+        # None: call through the harness's jsr() (VICE). Otherwise a callable
+        # (addr, timeout) -> {"A", "FL"} (sha2_hw.HwCaller on an Ultimate).
+        self.caller = caller
         self.buf = labels["sha2_test_msg"]
         self.src = labels["sha2_src"]
         self.len = labels["sha2_len"]
@@ -169,6 +173,8 @@ class Sha2Driver:
             write_bytes(self.t, self.DECIMAL_TRAMPOLINE,
                         bytes([0xF8, 0x20, addr & 0xFF, addr >> 8, 0xD8, 0x60]))
             addr = self.DECIMAL_TRAMPOLINE
+        if self.caller is not None:
+            return self.caller(addr, timeout)
         return jsr(self.t, addr, timeout=timeout)
 
     def init(self, alg):
@@ -276,3 +282,52 @@ class Sha2Driver:
 
 def start_manager(prg):
     return ViceInstanceManager(config=vice_config(prg))
+
+
+# --- target selection (VICE by default, or a C64 Ultimate) -------------------
+
+def add_target_args(ap):
+    ap.add_argument("--target", choices=("vice", "ultimate"), default="vice",
+                    help="where to run the test PRG: VICE (default) or a C64 "
+                         "Ultimate at $U64_HOST, under the harness DeviceLock")
+    ap.add_argument("--groups", default=None,
+                    help="comma-separated test groups to run (default: all)")
+
+
+def select_groups(groups, spec):
+    """Filter (name, fn) pairs by a --groups spec; unknown names are fatal."""
+    if spec is None:
+        return groups
+    want = [g.strip() for g in spec.split(",") if g.strip()]
+    known = [n for n, _ in groups]
+    bad = [g for g in want if g not in known]
+    if bad or not want:
+        sys.exit(f"FATAL: --groups {spec!r}: unknown {bad or 'empty'}; "
+                 f"known: {', '.join(known)}")
+    return [(n, f) for n, f in groups if n in want]
+
+
+class _Target:
+    def __init__(self, transport, caller):
+        self.transport = transport
+        self.caller = caller
+
+
+@contextmanager
+def open_target(target, prg):
+    """Yield an object with .transport and .caller (None on VICE) for a started
+    test PRG, with its init sentinel already seen. VICE behaviour is exactly
+    what the tools did before --target existed."""
+    if target == "ultimate":
+        import sha2_hw
+        with sha2_hw.open_ultimate(prg) as t:
+            yield _Target(t.transport, t.caller)
+        return
+    with start_manager(prg) as mgr:
+        inst = mgr.acquire()
+        print(f"VICE PID={inst.pid} port={inst.port}")
+        wait_ready(inst.transport)
+        try:
+            yield _Target(inst.transport, None)
+        finally:
+            mgr.release(inst)

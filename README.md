@@ -5,7 +5,8 @@ assembly (ca65/ld65). This is a c64-lib-contract adopter (SPEC v1.3.0) with
 library shortname `sha2`.
 
 **Status: v0.2.0.** Pin the tag. All
-tests and cycle counts are from VICE; nothing has been run on real hardware.
+tests and cycle counts are from VICE. On real hardware only the three SHA-256
+known-answer cases have been run (see Tests, "On a C64 Ultimate").
 `sha2.a` is link-checked, but the test PRGs link the individual
 implementations, not that combined archive. HMAC, HMAC-DRBG and HKDF are not
 included; `sha256_compress` is the entry an HMAC builds on (API.md §2), and
@@ -189,6 +190,20 @@ make test HARNESS_PYTHON=$PY                 # all three suites (C64_SKIP_BUILD=
 
 The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
 `hashlib` when each suite starts.
+
+**On a C64 Ultimate.** Both suites take `--target ultimate` (device address in
+`U64_HOST`) and `--groups a,b` to run a subset. The unmodified test PRG is
+loaded through the harness under its device lock, and each library call is
+made by redirecting the PRG's idle loop through a small trampoline
+(`tools/sha2_hw.py`); VICE runs are unchanged. This path is experimental. So
+far it has run once: the SHA-256 `kat` group passed 3/3 at stock 1 MHz on an
+Ultimate 64-II running a development build based on firmware 3.15a. The full
+suites, the SHA-512 profiles, turbo speeds and a run against a deliberately
+broken build have not been done on hardware.
+
+```sh
+U64_HOST=<device address> $PY tools/test_sha256.py --target ultimate --groups kat
+```
 
 **SHA-256** has 140 cases:
 
