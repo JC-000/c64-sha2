@@ -5,8 +5,8 @@ assembly (ca65/ld65). This is a c64-lib-contract adopter (SPEC v1.3.0) with
 library shortname `sha2`.
 
 **Status: v0.2.0.** Pin the tag. All
-tests and cycle counts are from VICE. On real hardware only the three SHA-256
-known-answer cases have been run (see Tests, "On a C64 Ultimate").
+cycle counts are from VICE. The three test suites have also passed on one
+device at stock 1 MHz (see Tests, "On a C64 Ultimate").
 `sha2.a` is link-checked, but the test PRGs link the individual
 implementations, not that combined archive. HMAC, HMAC-DRBG and HKDF are not
 included; `sha256_compress` is the entry an HMAC builds on (API.md §2), and
@@ -195,11 +195,12 @@ The oracle is `hashlib`. The FIPS 180-4 example digests are checked against
 `U64_HOST`) and `--groups a,b` to run a subset. The unmodified test PRG is
 loaded through the harness under its device lock, and each library call is
 made by redirecting the PRG's idle loop through a small trampoline
-(`tools/sha2_hw.py`); VICE runs are unchanged. This path is experimental. So
-far it has run once: the SHA-256 `kat` group passed 3/3 at stock 1 MHz on an
-Ultimate 64-II running a development build based on firmware 3.15a. The full
-suites, the SHA-512 profiles, turbo speeds and a run against a deliberately
-broken build have not been done on hardware.
+(`tools/sha2_hw.py`); VICE runs are unchanged. This path is experimental. It
+has been run on one device, an Ultimate 64-II running a development build
+based on firmware 3.15a, at stock 1 MHz, on 2026-12-14: SHA-256 140/140,
+SHA-384/512 fast 58/58 and compact 58/58, twice each, and a build with one
+flipped bit in `K[0]` failed all three SHA-256 known-answer cases with wrong
+digests. Turbo speeds and other devices or firmware have not been run.
 
 ```sh
 U64_HOST=<device address> $PY tools/test_sha256.py --target ultimate --groups kat
