@@ -561,7 +561,7 @@ def main():
     seed = args.seed if args.seed is not None else secrets.randbits(64)
     print(f"Profile: {PROFILE}  Target: {args.target}")
     print(f"Seed: {seed} ({'given' if args.seed is not None else 'drawn from secrets'};"
-          f" reproduce with --seed {seed})")
+          f" reproduce with --seed {seed}{sv.groups_hint(args.groups)})")
     rng = random.Random(seed)
     check_oracles(random.Random(seed ^ 0x5A5A))
 

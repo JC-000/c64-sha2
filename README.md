@@ -205,6 +205,10 @@ broken build have not been done on hardware.
 U64_HOST=<device address> $PY tools/test_sha256.py --target ultimate --groups kat
 ```
 
+The start-up path (sentinel clear, build-identity check, lock release) is
+exercised against a fake device, with no VICE and no hardware, by
+`make check-hw-offline HARNESS_PYTHON=$PY`.
+
 **SHA-256** has 140 cases:
 
 * the first five groups of the SHA-384/512 list below (27 cases: 3 FIPS

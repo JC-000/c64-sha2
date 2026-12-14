@@ -60,9 +60,14 @@ def find_spin(prg):
     operand = body[idx + len(_SPIN_PATTERN)] | (body[idx + len(_SPIN_PATTERN) + 1] << 8)
     if operand != spin:
         sys.exit(f"FATAL: spin at ${spin:04X} jumps to ${operand:04X}, not itself")
-    if (spin >> 8) != (SHIM_ADDR >> 8) or (spin & 0xFF) == (SHIM_ADDR & 0xFF):
+    if (spin >> 8) != (SHIM_ADDR >> 8):
         sys.exit(f"FATAL: spin ${spin:04X} is not in the shim's page; the "
                  "one-byte hijack cannot reach it")
+    # The spin's JMP occupies spin..spin+2 and the hijack rewrites spin+1; the
+    # shim occupies SHIM_ADDR..SHIM_ADDR+2. Neither may touch the other.
+    if spin <= SHIM_ADDR + 2 and spin + 2 >= SHIM_ADDR:
+        sys.exit(f"FATAL: spin JMP ${spin:04X}-${spin + 2:04X} overlaps the "
+                 f"shim ${SHIM_ADDR:04X}-${SHIM_ADDR + 2:04X}")
     return load, spin
 
 
@@ -144,7 +149,8 @@ def open_ultimate(prg_path, init_timeout=180.0):
         sys.exit("FATAL: --target ultimate needs U64_HOST in the environment")
     with open(prg_path, "rb") as f:
         prg = f.read()
-    _load, spin = find_spin(prg)
+    load, spin = find_spin(prg)
+    body = prg[2:]
 
     print(f"Harness: c64-test-harness {c64_test_harness.__version__} "
           f"at {os.path.dirname(c64_test_harness.__file__)}", flush=True)
@@ -152,28 +158,58 @@ def open_ultimate(prg_path, init_timeout=180.0):
     # (CPU speed, REU, ...) on acquire; this run takes it as it finds it.
     mgr = UnifiedManager(backend="u64", lock_timeout=LOCK_WAIT_SECONDS,
                          baseline_on_entry=False)
-    print("Waiting for the device lock...", flush=True)
-    t0 = time.monotonic()
-    tgt = mgr.acquire()
     try:
-        print(f"Device lock held after {time.monotonic() - t0:.0f}s", flush=True)
-        identity = describe_device(tgt.client)
-        print(f"Device: {identity}", flush=True)
-        tgt.client.run_prg(prg)
-        print(f"PRG started ({len(prg)} bytes)", flush=True)
-        got = wait_for_memory(tgt.transport, 0x02A7, 0x42,
-                              timeout=init_timeout, poll_interval=0.5)
-        if got is None:
-            sys.exit("FATAL: init sentinel $02A7 never became $42")
-        # The sentinel could be a leftover; the live code must be ours.
-        want = prg[2 + (spin - 6 - (prg[0] | (prg[1] << 8))):][:10]
-        have = read_bytes(tgt.transport, spin - 6, 10)
-        if have != want:
-            sys.exit(f"FATAL: memory at ${spin - 6:04X} is {have.hex()}, "
-                     f"expected {want.hex()}: the test PRG is not running")
-        caller = HwCaller(tgt.transport, spin)
-        caller.install_shim()
-        yield UltimateTarget(tgt.transport, caller, identity)
+        print("Waiting for the device lock...", flush=True)
+        t0 = time.monotonic()
+        tgt = mgr.acquire()
+        try:
+            print(f"Device lock held after {time.monotonic() - t0:.0f}s",
+                  flush=True)
+            identity = describe_device(tgt.client)
+            print(f"Device: {identity}", flush=True)
+            # A previous run's test PRG may still be spinning with the
+            # sentinel set, and run_prg is a bare POST that does not wait for
+            # the reset/load: clear the sentinel first so only the program
+            # started below can satisfy the wait.
+            write_bytes(tgt.transport, 0x02A7, bytes([0]))
+            if read_bytes(tgt.transport, 0x02A7, 1)[0] != 0:
+                sys.exit("FATAL: could not clear the init sentinel $02A7")
+            # If run_prg falls back to write_mem + typing RUN (HTTP 404, see
+            # Ultimate64Client.run_prg) there is no reset either, so the same
+            # cleared sentinel is what makes the wait below mean something.
+            tgt.client.run_prg(prg)
+            print(f"PRG started ({len(prg)} bytes)", flush=True)
+            got = wait_for_memory(tgt.transport, 0x02A7, 0x42,
+                                  timeout=init_timeout, poll_interval=0.5)
+            if got is None:
+                sys.exit("FATAL: init sentinel $02A7 never became $42")
+            # The sentinel proves some test PRG ran init; the three test PRGs
+            # share their first bytes, so prove it is THIS build: the whole
+            # file body from its load address ($0801 up to the end of the
+            # last non-BSS segment) must be on the device. Nothing in that
+            # range changes at run time: every non-BSS segment is `type = ro`
+            # in cfg/test.cfg, the library code has no self-modifying stores,
+            # and the spin hijack (spin+1) only happens later, in HwCaller.
+            # BSS is not in the file and is not compared.
+            have = read_bytes(tgt.transport, load, len(body))
+            if have != body:
+                i = first_diff(have, body)
+                sys.exit(f"FATAL: device memory differs from the PRG file at "
+                         f"${load + i:04X} (body offset {i} of {len(body)}): "
+                         f"device {have[i:i + 8].hex()} file {body[i:i + 8].hex()}"
+                         ": the test PRG is not running")
+            caller = HwCaller(tgt.transport, spin)
+            caller.install_shim()
+            yield UltimateTarget(tgt.transport, caller, identity)
+        finally:
+            mgr.release(tgt)
     finally:
-        mgr.release(tgt)
         mgr.shutdown()
+
+
+def first_diff(a, b):
+    """Index of the first byte where a and b differ (or the shorter length)."""
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return i
+    return min(len(a), len(b))

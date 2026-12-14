@@ -294,6 +294,12 @@ def add_target_args(ap):
                     help="comma-separated test groups to run (default: all)")
 
 
+def groups_hint(spec):
+    """Extra reproduce-hint text: all groups draw from one RNG, so a seed only
+    reproduces a --groups run with the same --groups."""
+    return "" if spec is None else f" --groups {spec}"
+
+
 def select_groups(groups, spec):
     """Filter (name, fn) pairs by a --groups spec; unknown names are fatal."""
     if spec is None:

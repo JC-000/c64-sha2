@@ -11,7 +11,8 @@ whenever an entry point's behaviour or the exported surface changes.
 - **Tests: experimental `--target ultimate`.** `tools/test_sha256.py` and
   `tools/test_sha512.py` can run the unmodified test PRG on a C64 Ultimate
   through the harness (`tools/sha2_hw.py`), and take `--groups` to run a
-  subset. Only the SHA-256 `kat` group has been run on a device so far (3/3).
+  subset. On hardware, the SHA-256 `kat` group has been run once, at stock
+  1 MHz.
   No library code changed.
 
 ## [0.2.0] - 2026-12-08
