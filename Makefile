@@ -107,7 +107,7 @@ endif
 
 .PHONY: all lib lib-sha512 lib-sha512-compact lib-sha256 test-prgs test \
         test-fast test-compact test-sha256 bench check-footprint \
-        check-consts check-flags print-variants clean flags-changed
+        check-consts check-flags check-hw-offline print-variants clean flags-changed
 
 .DEFAULT_GOAL := all
 
@@ -218,6 +218,11 @@ check-flags:
 # src/sha256_consts.inc is generated; this fails if it was hand-edited.
 check-consts:
 	$(PYTHON) $(TOOLS_DIR)/gen_sha256_consts.py --check
+
+# The --target ultimate start-up path against a fake device (no VICE, no
+# device, no network). Needs the harness: pass HARNESS_PYTHON=<harness python>.
+check-hw-offline:
+	$(HARNESS_PYTHON) $(TOOLS_DIR)/test_sha2_hw_offline.py
 
 clean:
 	rm -rf $(OBJ_DIR) $(LIB_DIR)
