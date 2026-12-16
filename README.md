@@ -197,10 +197,12 @@ loaded through the harness under its device lock, and each library call is
 made by redirecting the PRG's idle loop through a small trampoline
 (`tools/sha2_hw.py`); VICE runs are unchanged. This path is experimental. It
 has been run on one device, an Ultimate 64-II running a development build
-based on firmware 3.15a, at stock 1 MHz, on 2026-12-14: SHA-256 140/140,
-SHA-384/512 fast 58/58 and compact 58/58, twice each, and a build with one
-flipped bit in `K[0]` failed all three SHA-256 known-answer cases with wrong
-digests. Turbo speeds and other devices or firmware have not been run.
+based on firmware 3.15a, at stock 1 MHz. On 2026-12-14 (C64 core 1.50):
+SHA-256 140/140, SHA-384/512 fast 58/58 and compact 58/58, twice each. On
+2026-12-15 (C64 core 1.51): the same three results, once each. On both days
+a build with one flipped bit in `K[0]` failed all three SHA-256 known-answer
+cases with wrong digests. Turbo speeds and other devices or firmware have
+not been run.
 
 ```sh
 U64_HOST=<device address> $PY tools/test_sha256.py --target ultimate --groups kat
